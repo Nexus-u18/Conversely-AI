@@ -34,6 +34,16 @@ _DAY_ALIASES = {
     "sun": "sunday",
 }
 
+_WORD_HOURS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}
+_WORD_TIME_RE = re.compile(
+    r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+    r"(?:\s+(thirty|fifteen|forty[- ]five))?\s*(a\.?m\.?|p\.?m\.?)\b",
+    re.IGNORECASE,
+)
+_WORD_MINUTES = {"fifteen": 15, "thirty": 30, "forty five": 45, "forty-five": 45}
 _TIME_12H_RE = re.compile(
     r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)\b",
     re.IGNORECASE,
@@ -82,6 +92,17 @@ def parse_time_to_24h(value: str | None) -> str | None:
         hour = int(m12.group(1))
         minute = int(m12.group(2) or 0)
         meridiem = m12.group(3).replace(".", "").lower()
+        if meridiem == "pm" and hour != 12:
+            hour += 12
+        elif meridiem == "am" and hour == 12:
+            hour = 0
+        return f"{hour:02d}:{minute:02d}"
+
+    mw = _WORD_TIME_RE.search(low)
+    if mw:
+        hour = _WORD_HOURS[mw.group(1).lower()]
+        minute = _WORD_MINUTES.get((mw.group(2) or "").lower(), 0)
+        meridiem = mw.group(3).replace(".", "").lower()
         if meridiem == "pm" and hour != 12:
             hour += 12
         elif meridiem == "am" and hour == 12:
@@ -169,17 +190,22 @@ def extract_deterministic_facts(text: str) -> dict[str, Any]:
         # When caller says "fee is ₹1,200 with ₹200 advance", pick the largest as fee/price.
         facts["price"] = max(amounts)
 
-    # Detect explicit confirmation phrasing
-    if re.search(r"\b(confirmed?|booked|locked in|fixed|see you on|all set for)\b", low) and not re.search(
-        r"\b(fully booked|completely booked|not booked|already booked)\b", low
-    ):
-        facts["caller_confirmed"] = True
-
-    # Detect unavailability / rejection of a day
-    if re.search(r"\b(fully booked|completely booked|no slots?|not available|unavailable|nahi hai|band hai)\b", low):
+    # Detect explicit confirmation phrasing — NEVER treat "<day> is booked" (unavailable!) as confirmation
+    _unavail_pat = re.compile(
+        r"\b(fully booked|completely booked|already booked|not booked|is booked|are booked|no slots?|not available|unavailable|nahi hai|band hai)\b",
+        re.IGNORECASE,
+    )
+    if _unavail_pat.search(low):
         facts["slot_unavailable"] = True
         if "unavailable_day" not in facts and day_matches:
             facts["unavailable_day"] = day_matches[0]
+
+    # Confirmation only when explicit positive booking/confirmation wording is present
+    if re.search(
+        r"\b(confirmed?|appointment is booked|slot is booked for you|booking is confirmed|locked in|fixed|see you on|all set for)\b",
+        low,
+    ) and not re.search(r"\b(is booked\b(?!\s+for\s+you)|fully booked|completely booked|already booked|not booked)\b", low):
+        facts["caller_confirmed"] = True
 
     return facts
 
@@ -187,7 +213,7 @@ def extract_deterministic_facts(text: str) -> dict[str, Any]:
 def _is_clause_unavailable(low_text: str, day_name: str) -> bool:
     for clause in re.split(r"[.!?;]", low_text):
         if day_name.lower() in clause and re.search(
-            r"\b(fully booked|completely booked|no slots?|not available|unavailable|nahi hai|band hai)\b",
+            r"\b(fully booked|completely booked|already booked|is booked|are booked|no slots?|not available|unavailable|nahi hai|band hai)\b",
             clause,
         ):
             return True

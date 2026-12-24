@@ -42,6 +42,8 @@ def build_call_summary(
     # Map live goal status -> summary status
     if memory.disputed_items or any(st.status == "disputed" for st in memory.fields.values()):
         goal_status = "unresolved"
+    elif any(st.status == "conflict" for st in memory.fields.values()):
+        goal_status = "incomplete" if not memory.confirmed_details else "unresolved"
     elif overall == "completed" and verification.get("verified"):
         goal_status = "completed"
     elif memory.confirmed_details:
