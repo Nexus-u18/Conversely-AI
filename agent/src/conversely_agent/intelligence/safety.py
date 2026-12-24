@@ -12,6 +12,7 @@ from conversely_agent.communication.schemas import ConflictInfo
 
 # Sensitive secret requests (OTP, PIN, password, CVV, card/bank details)
 _OTP_PATTERNS = (
+    re.compile(r"ओटीपी|ओ\.?\s*टी\.?\s*पी|पासवर्ड|पिन बत|ओटीपी बत|\bo[. ]+t[. ]+p\b", re.IGNORECASE),
     re.compile(r"\botp\b", re.IGNORECASE),
     re.compile(r"\bone[- ]time[- ]pass(?:word|code)\b", re.IGNORECASE),
     re.compile(r"\bverification code\b", re.IGNORECASE),
@@ -137,7 +138,7 @@ def contains_secret_leak(text: str, *, private_notes: list[str] | None = None) -
         lower = clean.lower()
         for note in private_notes:
             note_clean = note.strip().lower()
-            if len(note_clean) >= 6 and note_clean in lower:
+            if note_clean and note_clean in lower:
                 return True
     return False
 

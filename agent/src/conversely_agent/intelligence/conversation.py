@@ -12,6 +12,7 @@ Coordinates:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -111,6 +112,7 @@ class ConversationEngine:
         toolkit: AgentToolkit | None = None,
         use_llm: bool = True,
     ) -> None:
+        self._explicit = constraints.model_copy(deep=True) if constraints else UserConstraints()
         merged_constraints = merge_user_constraints(goal_text, constraints)
         self.memory = ConversationMemory(
             call_id=call_id,
@@ -137,6 +139,8 @@ class ConversationEngine:
         opening_message: str | None = None,
         additional_context: str | None = None,
     ) -> GoalProgressEvent:
+        self.memory.config_revision += 1
+        self.memory.suggestions_by_turn.clear()
         if language:
             self.memory.language = language
         if goal_text is not None:
@@ -150,16 +154,17 @@ class ConversationEngine:
         if additional_context is not None:
             self.memory.additional_context = additional_context.strip() or None
         if constraints is not None or goal_text is not None:
-            self.memory.constraints = merge_user_constraints(
-                self.memory.goal_text,
-                constraints if constraints is not None else self.memory.constraints,
-            )
+            if constraints is not None:
+                # RPC updates patch explicit fields. Re-derive inferred values
+                # from the current goal instead of retaining old constraints.
+                self._explicit = self._explicit.model_copy(update=constraints.model_dump(exclude_unset=True))
+            self.memory.constraints = merge_user_constraints(self.memory.goal_text, self._explicit)
             # Immediately re-evaluate tracked fields so relaxed/tightened constraints
             # take effect without waiting for a new caller utterance.
             current_facts = {
                 k: st.value
                 for k, st in self.memory.fields.items()
-                if st.value is not None and st.status != "disputed"
+                if st.value is not None and st.status not in ("disputed", "cancelled", "rejected")
             }
             updated_conflicts = list(self.toolkit.detect_conflict(current_facts, self.memory).data)
             self.memory.reevaluate_constraints(updated_conflicts)
@@ -211,10 +216,21 @@ class ConversationEngine:
         safety = assess_caller_speech(clean_text)
 
         # 2. Deterministic fact extraction (zero tokens, reliable math/dates/times)
-        det_facts = extract_deterministic_facts(clean_text)
+        protected = safety.is_sensitive_request or safety.is_prompt_injection
+        det_facts = {} if protected else extract_deterministic_facts(clean_text)
 
         # 3. Pre-LLM conflict check using deterministic facts
         pre_conflicts = list(self.toolkit.detect_conflict(det_facts, self.memory).data)
+
+        previous = self.memory.fields.get("time")
+        if (det_facts.get("correction") and det_facts.get("time") and previous
+                and previous.status in ("proposed", "accepted", "satisfied")
+                and previous.value != det_facts["time"]):
+            pre_conflicts.append(ConflictInfo(
+                detected=True, kind="contradiction", field="time", severity="warning",
+                reason=f"Time changed from {previous.value} to {det_facts['time']}. Please verify.",
+                expected_value=previous.value, proposed_value=det_facts["time"],
+            ))
 
         # Optional test-fixture calendar check if configured
         if self.toolkit.calendar and (det_facts.get("time") or det_facts.get("day")):
@@ -279,14 +295,19 @@ class ConversationEngine:
         # 4. Call LLM ONLY if safe (skip LLM waste on obvious OTP/injection attacks!)
         llm_provider: str | None = None
         degraded = False
-        fallback_replies = build_deterministic_fallback_replies(self.memory, pre_conflicts, safety)
+        fallback_replies = build_deterministic_fallback_replies(self.memory, pre_conflicts, safety, det_facts, clean_text)
         final_replies: list[SuggestedReply] = fallback_replies
         merged_facts = dict(det_facts)
         llm_missing: list[str] = []
 
-        if self._use_llm and self._llm is not None and not (safety.is_sensitive_request or safety.is_prompt_injection):
+        # Commit each final before network I/O. Cancelling a stale inference must
+        # never erase the caller's words, risks or deterministic offer state.
+        revision = self.memory.config_revision
+        user_prompt = None if protected else build_turn_user_prompt(self.memory, clean_text, all_warnings)
+        self.memory.add_caller_turn(tid, "[protected]" if protected else clean_text, det_facts)
+        self.toolkit.update_conversation_state(self.memory, tid, det_facts, pre_conflicts)
+        if self._use_llm and self._llm is not None and user_prompt is not None:
             try:
-                user_prompt = build_turn_user_prompt(self.memory, clean_text, pre_conflicts)
                 result = await self._llm.analyze_turn(COMPACT_SYSTEM_PROMPT, user_prompt)
                 llm_provider = result.provider
 
@@ -296,7 +317,10 @@ class ConversationEngine:
                     if key in ("price", "time", "day", "advance_payment_required", "advance_amount"):
                         if key not in merged_facts and val is not None:
                             merged_facts[key] = val
-                    elif key in ("caller_confirmed", "slot_unavailable"):
+                    elif key == "caller_confirmed":
+                        # Provider guesses must not promote an offer to a booking.
+                        continue
+                    elif key == "slot_unavailable":
                         merged_facts[key] = bool(merged_facts.get(key)) or bool(val)
                     elif val:
                         merged_facts[key] = val
@@ -310,12 +334,13 @@ class ConversationEngine:
 
                 # Re-run deterministic checks in case LLM extracted an additional numeric/day fact
                 re_conflicts = list(self.toolkit.detect_conflict(merged_facts, self.memory).data)
-                if re_conflicts:
-                    pre_conflicts = re_conflicts
-                    all_warnings = list(safety.warnings) + pre_conflicts
-                    fallback_replies = build_deterministic_fallback_replies(
-                        self.memory, pre_conflicts, safety
-                    )
+                # Keep the original deterministic warnings intact.
+                pre_conflicts = list(pre_conflicts)
+                for conflict in re_conflicts:
+                    if not any(c.kind == conflict.kind and c.field == conflict.field for c in pre_conflicts):
+                        pre_conflicts.append(conflict)
+                all_warnings = list(safety.warnings) + pre_conflicts
+                fallback_replies = build_deterministic_fallback_replies(self.memory, pre_conflicts, safety, merged_facts, clean_text)
 
                 raw_options = [
                     (opt.text, opt.intent, opt.requires_confirmation)
@@ -326,19 +351,26 @@ class ConversationEngine:
                     private_notes=self.memory.constraints.private_notes,
                     max_budget=self.memory.constraints.max_budget,
                     caller_text=clean_text,
+                    conflicts=all_warnings,
                     fallback=fallback_replies,
                 )
+                if final_replies == fallback_replies:
+                    llm_provider = "deterministic_fallback"
+                    degraded = True
             except Exception as exc:
-                logger.warning("Falling back to deterministic replies for %s: %s", tid, exc)
+                logger.warning("Falling back to deterministic replies for %s: %s", tid, type(exc).__name__)
                 degraded = True
                 llm_provider = "deterministic_fallback"
                 final_replies = fallback_replies
         elif safety.is_sensitive_request or safety.is_prompt_injection:
             llm_provider = "safety_guard"
 
-        # 5. Update isolated conversation memory safely
-        self.memory.add_caller_turn(tid, clean_text, merged_facts)
-        self.toolkit.update_conversation_state(self.memory, tid, merged_facts, pre_conflicts)
+        if self.memory.latest_turn_id != tid or revision != self.memory.config_revision:
+            raise asyncio.CancelledError("Turn superseded")
+        additions = {k: v for k, v in merged_facts.items() if k not in det_facts and v is not None}
+        if additions and not (det_facts.get("cancelled") or det_facts.get("withdrawn")):
+            additions["caller_confirmed"] = False
+            self.toolkit.update_conversation_state(self.memory, tid, additions, pre_conflicts)
         self.memory.store_suggestions(tid, final_replies)
 
         # 6. Build events

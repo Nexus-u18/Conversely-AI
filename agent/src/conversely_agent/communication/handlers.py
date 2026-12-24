@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from conversely_agent.communication.events import EventEmitter
 from conversely_agent.communication.schemas import (
     AgentErrorEvent,
+    ConstraintWarningEvent,
     CustomReplyRequest,
     EndCallRequest,
     RpcResponse,
@@ -48,7 +49,7 @@ class RPCHandler:
         assisted_user_identity: str,
         speak_callback: SpeakCallback,
         end_call_callback: EndCallCallback,
-        stale_turn_max_lag: int = 3,
+        stale_turn_max_lag: int = 0,
     ) -> None:
         self._engine = engine
         self._emitter = emitter
@@ -155,7 +156,7 @@ class RPCHandler:
 
         async with self._speech_lock:
             try:
-                await self._speak(resolved.text, resolved.intent == "accessibility")
+                await self._speak(resolved.text, req.reply_id.startswith("quick_"))
                 self._engine.record_spoken_reply(resolved.text, turn_id=req.turn_id)
                 return RpcResponse(
                     ok=True,
@@ -222,8 +223,9 @@ class RPCHandler:
 
         async with self._speech_lock:
             try:
+                turn_id = self._engine.memory.latest_turn_id
                 await self._speak(clean_text, False)
-                self._engine.record_spoken_reply(clean_text)
+                self._engine.record_spoken_reply(clean_text, turn_id=turn_id or "turn_00")
                 return RpcResponse(
                     ok=True,
                     status="accepted",
@@ -273,6 +275,11 @@ class RPCHandler:
             opening_message=req.opening_message,
             additional_context=req.additional_context,
         )
+        await self._emitter.send_private(ConstraintWarningEvent(
+            call_id=self._engine.memory.call_id,
+            turn_id=self._engine.memory.latest_turn_id or "quick",
+            warnings=self._engine.memory.active_conflicts,
+        ))
         await self._emitter.send_private(goal_event)
         return RpcResponse(ok=True, status="accepted", request_id=req.request_id).model_dump_json()
 

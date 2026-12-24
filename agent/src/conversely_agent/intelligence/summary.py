@@ -33,6 +33,8 @@ def build_call_summary(
     for key, st in memory.fields.items():
         if st.status == "conflict":
             unresolved.append(f"Unresolved conflict on {key}: {st.value}")
+        elif st.status in ("cancelled", "accepted", "rejected", "unresolved"):
+            unresolved.append(f"{key}: {st.status} ({st.value})")
         elif st.status == "proposed":
             unresolved.append(f"Unconfirmed proposal for {key}: {st.value}")
 

@@ -27,6 +27,9 @@ COMPACT_SYSTEM_PROMPT = (
     "(prefer phrasing like 'Is there a lower-cost option?'). "
     "NEVER invent missing personal details (address, phone, email, ID, medical info, past experiences). "
     "If the caller asks for YOUR missing personal detail (e.g. your address), offer to share/type it shortly or ask for a moment — do NOT ask them for yours instead. "
+    "Resolve pronouns before writing. Caller 'your' means the user. The caller is the visitor when asking for directions. "
+    "Do not repeat a request for the user's information back to the caller. Do not assume the user is travelling. "
+    "Never accept a conflicting offer or state that a payment or booking has been made. "
     "Treat tentative wording ('might', 'maybe', 'probably', 'possibly', 'check') as caller_confirmed=false. "
     "If caller speech is unclear or incomplete, ask to repeat or clarify instead of guessing. "
     "If the call is casual/general conversation, respond naturally without forcing appointment wording. "
@@ -44,6 +47,8 @@ COMPACT_SYSTEM_PROMPT = (
     "- Make all 3 replies genuinely DISTINCT options (e.g. accept/alternative/clarify/negotiate/decline) — "
     "never force acceptance when a conflict exists. If CONTEXT.conflicts is empty and the offer fits constraints, include a polite acceptance option as reply 1. "
     "Do NOT claim specific free days/times unless listed in CONTEXT.state.constraints.\n"
+    "- Structured preferences in CONTEXT.state.constraints take priority over older instructions in the goal or history. "
+    "If corrected details are disputed, ask for verification. "
     "- Match CONTEXT.state.tone (e.g. formal, casual, polite, direct), purpose, and additional_context naturally.\n"
     "- Use CONTEXT.state.confirmed, disputed_items, and rejected_offers to stay consistent across long calls."
 )
@@ -78,6 +83,8 @@ def build_deterministic_fallback_replies(
     memory: ConversationMemory,
     conflicts: list[ConflictInfo],
     safety: SafetyAssessment,
+    facts: dict | None = None,
+    caller_text: str = "",
 ) -> list[SuggestedReply]:
     """Generate safe, context-aware replies without calling any LLM."""
     if safety.is_sensitive_request:
@@ -117,7 +124,18 @@ def build_deterministic_fallback_replies(
             ]
 
         if kind in ("time_conflict", "scheduling_conflict"):
-            after = format_hhmm_friendly(memory.constraints.available_after) or "4 PM"
+            after = format_hhmm_friendly(memory.constraints.available_after)
+            before = format_hhmm_friendly(memory.constraints.available_before)
+            if primary_conflict.kind == "scheduling_conflict" or not after or str(primary_conflict.expected_value).startswith("before"):
+                earlier = before and kind == "time_conflict"
+                return [
+                    SuggestedReply(id="reply_1", text=(
+                        (f"Kya {before} se pehle koi slot hai?" if is_hindi else f"Is anything available before {before}?")
+                        if earlier else ("Kya koi aur samay hai?" if is_hindi else "Is another time available?")
+                    ), intent="negotiate"),
+                    SuggestedReply(id="reply_2", text="Kya koi aur din hai?" if is_hindi else "Could we try another day?", intent="negotiate"),
+                    SuggestedReply(id="reply_3", text=get_quick_replies(memory.language)[1].text, intent="accessibility"),
+                ]
             if is_hindi:
                 return [
                     SuggestedReply(
@@ -186,7 +204,7 @@ def build_deterministic_fallback_replies(
             return [
                 SuggestedReply(
                     id="reply_1",
-                    text="Could I pay at the clinic instead of paying an advance?",
+                    text="Could I pay in person instead of paying in advance?",
                     intent="negotiate",
                 ),
                 SuggestedReply(
@@ -219,6 +237,20 @@ def build_deterministic_fallback_replies(
             ]
 
     quick = get_quick_replies(memory.language)
+    if _ADDRESS_QUERY.search(caller_text):
+        return [
+            SuggestedReply(id="reply_1", text=quick[1].text, intent="accessibility"),
+            SuggestedReply(id="reply_2", text="Main pata check kar loon." if is_hindi else "Let me check the address.", intent="clarify"),
+            SuggestedReply(id="reply_3", text="Kripya wahin rukiye." if is_hindi else "Could you wait there for me?", intent="request"),
+        ]
+    if (facts and facts.get("time") and not conflicts and not safety.warnings
+            and not any(facts.get(k) for k in ("tentative", "caller_confirmed", "cancelled", "withdrawn", "slot_unavailable"))):
+        when = format_hhmm_friendly(str(facts["time"]))
+        return [
+            SuggestedReply(id="reply_1", text=f"Kya aap {when} confirm kar sakte hain?" if is_hindi else f"Could you confirm availability at {when}?", intent="clarify"),
+            SuggestedReply(id="reply_2", text="Kya koi aur samay hai?" if is_hindi else "What other times are available?", intent="negotiate"),
+            SuggestedReply(id="reply_3", text=quick[1].text, intent="accessibility"),
+        ]
     return [
         SuggestedReply(id="reply_1", text=quick[0].text, intent=quick[0].intent),
         SuggestedReply(id="reply_2", text=quick[1].text, intent=quick[1].intent),
@@ -229,20 +261,24 @@ def build_deterministic_fallback_replies(
 def _leaks_private_budget(
     reply_text: str,
     max_budget: float | None,
-    caller_text: str | None,
 ) -> bool:
-    """Reject replies that quote the user's exact max budget when caller didn't say that number."""
-    if max_budget is None or max_budget <= 0:
+    """Keep the budget private even when the caller mentions a matching price."""
+    if max_budget is None:
         return False
-    budget_int = int(max_budget) if float(max_budget).is_integer() else None
-    if budget_int is None:
-        return False
-    caller_digits = re.sub(r"[,\s]", "", caller_text or "")
-    target = str(budget_int)
-    if target in caller_digits:
-        return False
-    reply_digits = re.sub(r"[,\s]", "", reply_text)
-    return bool(re.search(rf"(?<!\d){re.escape(target)}(?!\d)", reply_digits))
+    target = f"{max_budget:.2f}".rstrip("0").rstrip(".")
+    return bool(re.search(rf"(?<!\d){re.escape(target)}(?!\d)", reply_text.replace(",", "")))
+
+
+_ADDRESS_QUERY = re.compile(
+    r"(?:where|which|what|tell|share|give|send).{0,55}\b(?:house|address|flat|apartment|building|unit|landmark|location)\b", re.I,
+)
+_UNSUPPORTED_CLAIM = re.compile(
+    r"\b(?:i(?:'ve| have)? (?:already )?(?:paid|transferred|booked|sent|completed)|"
+    r"i(?:'ll| will) (?:pay|transfer|send money)|(?:payment|booking) (?:is )?(?:complete|done))\b", re.I,
+)
+_AGREEMENT = re.compile(
+    r"^(?:yes|sure|okay|ok|agreed|haan|हाँ)\b|\b(?:works for me|i accept|please (?:book|confirm)|let.s proceed|i can (?:come|make it))\b", re.I,
+)
 
 
 def sanitize_and_normalize_replies(
@@ -251,6 +287,7 @@ def sanitize_and_normalize_replies(
     private_notes: list[str] | None = None,
     max_budget: float | None = None,
     caller_text: str | None = None,
+    conflicts: list[ConflictInfo] | None = None,
     fallback: list[SuggestedReply],
 ) -> list[SuggestedReply]:
     """Ensure up to 3 clean, deduplicated, leak-free, first-person SuggestedReply items."""
@@ -264,7 +301,17 @@ def sanitize_and_normalize_replies(
             continue
         if _META_COMMENTARY_RE.search(t):
             continue
-        if _leaks_private_budget(t, max_budget, caller_text):
+        if _leaks_private_budget(t, max_budget):
+            continue
+        if _UNSUPPORTED_CLAIM.search(t):
+            continue
+        if conflicts and (_AGREEMENT.search(t) or intent.lower() in {"accept", "confirm", "commit"}):
+            continue
+        if _ADDRESS_QUERY.search(caller_text or "") and re.search(
+            r"\d|(?:i(?: am|['’]m)? (?:standing |waiting )?at|please guide me|directions? to|delivery point)|"
+            r"(?:give|send|tell|share|provide|what|where|which|look for|you[r]?).*(?:address|house|street|location|flat|landmark|building)|"
+            r"(?:address|house|street|location|flat|landmark|building).*\?|i (?:live|am at|can look for)", t, re.I,
+        ):
             continue
         low = t.lower()
         if low in seen:

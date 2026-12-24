@@ -32,6 +32,7 @@ from conversely_agent.communication.schemas import (
     AgentErrorEvent,
     AgentReadyEvent,
     CallDispatchMetadata,
+    CallSummary,
     CallSummaryEvent,
     SpeakingStatusEvent,
     TranscriptEvent,
@@ -82,7 +83,7 @@ class ConverselyCallSession:
 
         self._session_started_at = time.monotonic()
         self._shutdown_event = asyncio.Event()
-        self._summary_sent = False
+        self._summary: CallSummary | None = None
         self._cleaned_up = False
 
         # Sub-services
@@ -138,6 +139,12 @@ class ConverselyCallSession:
 
     async def run(self) -> None:
         """Start audio publishing, RPC registration, role-locked subscription, and wait."""
+        try:
+            await self._run_session()
+        finally:
+            await self._cleanup()
+
+    async def _run_session(self) -> None:
         self._register_rpc_methods()
         self._register_room_events()
 
@@ -175,8 +182,6 @@ class ConverselyCallSession:
             )
         except TimeoutError:
             logger.info("Max call duration reached for call_id=%s; closing cleanly.", self._meta.call_id)
-        finally:
-            await self._cleanup()
 
     def _register_rpc_methods(self) -> None:
         lp = self._room.local_participant
@@ -206,6 +211,7 @@ class ConverselyCallSession:
             if (
                 participant.identity == self._meta.regular_user_identity
                 and publication.kind == rtc.TrackKind.KIND_AUDIO
+                and publication.source == rtc.TrackSource.SOURCE_MICROPHONE
             ):
                 logger.info("Subscribing strictly to regular user audio track: %s", publication.sid)
                 publication.set_subscribed(True)
@@ -219,6 +225,7 @@ class ConverselyCallSession:
             if (
                 participant.identity == self._meta.regular_user_identity
                 and track.kind == rtc.TrackKind.KIND_AUDIO
+                and publication.source == rtc.TrackSource.SOURCE_MICROPHONE
             ):
                 self._start_stt_pipeline(track, publication.sid)
 
@@ -309,7 +316,7 @@ class ConverselyCallSession:
         if participant.identity != self._meta.regular_user_identity:
             return
         for publication in participant.track_publications.values():
-            if publication.kind == rtc.TrackKind.KIND_AUDIO:
+            if publication.kind == rtc.TrackKind.KIND_AUDIO and publication.source == rtc.TrackSource.SOURCE_MICROPHONE:
                 publication.set_subscribed(True)
                 if publication.track is not None:
                     self._start_stt_pipeline(publication.track, publication.sid)
@@ -335,6 +342,7 @@ class ConverselyCallSession:
         audio_stream = rtc.AudioStream(track, sample_rate=16000, num_channels=1)
         stt_stream = self._stt.stream()
         current_turn_id = self._engine.memory.next_turn_id()
+        seen_finals: set[tuple[str, float, str]] = set()
 
         async def _pump_audio() -> None:
             async for event in audio_stream:
@@ -370,6 +378,18 @@ class ConverselyCallSession:
                     if self._echo_guard.is_probable_echo(text):
                         logger.info("Suppressed probable TTS echo transcript in call_id=%s.", self._meta.call_id)
                         continue
+                    # Sarvam reuses a request ID across utterances in a stream.
+                    # Suppress only a replay at the same known audio position.
+                    end_time = getattr(alt, "end_time", 0)
+                    if end_time:
+                        key = (ev.request_id, end_time, text)
+                        if key in seen_finals:
+                            continue
+                        seen_finals.add(key)
+                    # Invalidate the old turn before exposing a new transcript.
+                    if self._active_analysis_task and not self._active_analysis_task.done():
+                        self._active_analysis_task.cancel()
+                    self._engine.memory.latest_turn_id = current_turn_id
                     turn_id = current_turn_id
                     current_turn_id = self._engine.memory.next_turn_id()
 
@@ -383,13 +403,13 @@ class ConverselyCallSession:
                         )
                     )
 
-                    # Cancel obsolete in-flight analysis so outdated suggestions never overwrite newer ones
-                    if self._active_analysis_task and not self._active_analysis_task.done():
-                        self._active_analysis_task.cancel()
                     self._active_analysis_task = asyncio.create_task(
                         self._analyze_and_emit(turn_id, text),
                         name=f"analyze-{turn_id}",
                     )
+                    # Let the synchronous rule/memory stage run even when Sarvam
+                    # has already buffered a second final event.
+                    await asyncio.sleep(0)
 
         pump_task = asyncio.create_task(_pump_audio())
         consume_task = asyncio.create_task(_consume_transcripts())
@@ -421,6 +441,7 @@ class ConverselyCallSession:
         finally:
             pump_task.cancel()
             consume_task.cancel()
+            await asyncio.gather(pump_task, consume_task, return_exceptions=True)
             with contextlib.suppress(Exception):
                 await stt_stream.aclose()
             with contextlib.suppress(Exception):
@@ -477,18 +498,15 @@ class ConverselyCallSession:
             self._echo_guard.mark_speaking_finished()
 
     async def _send_summary_once(self) -> None:
-        if self._summary_sent:
+        if self._summary is not None:
             return
-        self._summary_sent = True
-        summary = self._engine.generate_summary()
+        self._summary = self._engine.generate_summary()
         try:
             await self._emitter.send_private(
-                CallSummaryEvent(call_id=self._meta.call_id, summary=summary)
+                CallSummaryEvent(call_id=self._meta.call_id, summary=self._summary)
             )
         except Exception as exc:
-            logger.warning("Could not deliver live summary event (participant may have left): %s", exc)
-        # Durable fallback handoff to FastAPI backend if configured
-        await post_call_summary(self._settings, summary)
+            logger.warning("Could not deliver live summary event (participant may have left): %s", type(exc).__name__)
 
     async def _finish_call(self) -> None:
         await self._send_summary_once()
@@ -500,9 +518,13 @@ class ConverselyCallSession:
         self._cleaned_up = True
 
         await self._send_summary_once()
+        pending = [t for t in (self._active_stt_task, self._active_analysis_task) if t]
         self._stop_stt_pipeline()
         if self._active_analysis_task and not self._active_analysis_task.done():
             self._active_analysis_task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            await self._audio_source.aclose()
 
         if self._stt_audio_seconds > 0:
             self._usage.record_stt(audio_seconds=self._stt_audio_seconds)
@@ -518,6 +540,9 @@ class ConverselyCallSession:
         with contextlib.suppress(Exception):
             await self._llm.aclose()
 
+        # Keep callback latency off the hang-up RPC path.
+        if self._summary is not None:
+            await post_call_summary(self._settings, self._summary)
         logger.info(
             "Session cleaned up cleanly (call_id=%s, duration=%.1fs, private_events=%d)",
             self._meta.call_id,

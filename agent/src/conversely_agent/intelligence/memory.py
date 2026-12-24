@@ -12,6 +12,7 @@ Strictly distinguishes:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -69,6 +70,7 @@ class ConversationMemory:
 
         self.turns: list[TurnRecord] = []
         self.turn_counter = 0
+        self.config_revision = 0
 
         # Active suggestion cache per turn_id so RPC selected_reply resolves exact text
         self.suggestions_by_turn: dict[str, dict[str, SuggestedReply]] = {}
@@ -113,9 +115,26 @@ class ConversationMemory:
             )
         )
         self.latest_turn_id = turn_id
+        self.suggestions_by_turn.clear()
 
     def add_user_spoken_turn(self, turn_id: str, text: str) -> None:
         self.turns.append(TurnRecord(turn_id=turn_id, speaker="assisted_user", text=text))
+        # Only an explicit response to the current offer can accept/reject it.
+        if turn_id != self.latest_turn_id or "?" in text:
+            return
+        reject = re.search(r"^(?:no(?:[.,!]| thanks| thank you|$)|i (?:decline|can.t make)|that (?:time|day) doesn.t work|नहीं|nahi\b)", text, re.I)
+        accept = re.search(r"^(?:yes[,. ]+please (?:book|confirm)|please (?:book|confirm) (?:it|that)|i accept\b|हाँ,? बुक)", text, re.I)
+        if not (reject or accept):
+            return
+        offer = {k: s.value for k, s in self.fields.items() if s.status in ("proposed", "satisfied", "conflict")}
+        blocked = self.active_conflicts or any(s.status in ("conflict", "disputed") for s in self.fields.values())
+        if not offer or (accept and blocked):
+            return
+        if reject:
+            self.rejected_offers.append({"turn_id": turn_id, **offer, "reason": "User declined"})
+        for key in offer:
+            self.fields[key].status = "rejected" if reject else "accepted"
+            self.fields[key].detail = "User declined" if reject else "Awaiting caller confirmation"
 
     def store_suggestions(self, turn_id: str, replies: list[SuggestedReply]) -> None:
         self.suggestions_by_turn[turn_id] = {r.id: r for r in replies}
@@ -133,6 +152,21 @@ class ConversationMemory:
     ) -> None:
         """Merge caller-extracted facts into structured memory safely."""
         self.active_conflicts = list(conflicts)
+        if facts.get("withdrawn") and self.confirmed_details:
+            for key, state in self.fields.items():
+                if key in self.confirmed_details:
+                    state.status = "unresolved"
+                    state.detail = "Caller withdrew confirmation"
+            self.confirmed_details.clear()
+            return
+        if facts.get("cancelled"):
+            self.confirmed_details.clear()
+            self.disputed_items.clear()
+            self.extra_details.clear()
+            for state in self.fields.values():
+                state.status = "cancelled"
+                state.detail = "Caller reported cancellation"
+            return
         contradiction_fields = {
             c.field for c in conflicts if c.kind == "contradiction" and c.field
         }
@@ -172,6 +206,7 @@ class ConversationMemory:
 
         if facts.get("advance_payment_required") is False:
             self.fields.pop("advance_amount", None)
+            self.confirmed_details.pop("advance_amount", None)
 
         caller_confirmed = bool(facts.get("caller_confirmed"))
 
@@ -185,7 +220,7 @@ class ConversationMemory:
             existing = self.fields.get(key)
 
             # Never silently overwrite a confirmed value when a contradiction occurs
-            if key in contradiction_fields and existing and existing.status == "confirmed":
+            if key in contradiction_fields and existing and key in self.confirmed_details:
                 prev_val = existing.value
                 self.fields[key] = FieldState(
                     value=prev_val,
@@ -216,12 +251,15 @@ class ConversationMemory:
                 continue
 
             if caller_confirmed and not facts.get("slot_unavailable"):
+                self.disputed_items = [d for d in self.disputed_items if d.get("field") != key]
                 self.fields[key] = FieldState(value=val, status="confirmed")
                 self.confirmed_details[key] = val
             else:
-                if existing and existing.status == "confirmed":
+                if existing and existing.status in ('confirmed', 'disputed'):
                     continue
-                self.fields[key] = FieldState(value=val, status="proposed")
+                self.fields[key] = FieldState(
+                    value=val, status="proposed", detail="Tentative" if facts.get("tentative") else None
+                )
                 offer = {"turn_id": turn_id, "field": key, "value": val, "status": "proposed"}
                 if offer not in self.tentative_offers:
                     self.tentative_offers.append(offer)
@@ -251,7 +289,7 @@ class ConversationMemory:
             c.field for c in conflicts if c.kind != "contradiction" and c.field
         }
         for key, st in list(self.fields.items()):
-            if st.status in ("confirmed", "disputed"):
+            if st.status in ("cancelled", "rejected", "disputed"):
                 continue
             has_conflict = key in conflict_fields or (
                 key == "advance_payment_required" and "advance_payment" in conflict_fields
@@ -259,6 +297,9 @@ class ConversationMemory:
             if has_conflict:
                 st.status = "conflict"
                 st.detail = "Violates updated user constraint"
+            elif st.status == "conflict" and key in self.confirmed_details:
+                st.status = "confirmed"
+                st.detail = None
             elif st.status == "conflict":
                 # Constraint was relaxed by the user — clear stale conflict immediately!
                 if key == "price" and self.constraints.max_budget is not None and isinstance(st.value, (int, float)) and st.value <= self.constraints.max_budget:
@@ -360,11 +401,11 @@ class ConversationMemory:
 
         # Overall status
         statuses = {item.status for item in items}
-        if any(s == "disputed" for s in statuses):
+        if statuses.intersection({"disputed", "unresolved", "cancelled"}):
             overall = "unresolved"
         elif any(s == "conflict" for s in statuses):
             overall = "blocked"
-        elif items and all(s in ("confirmed", "satisfied") for s in statuses):
+        elif items and statuses == {"confirmed"}:
             overall = "completed"
         elif any(s in ("confirmed", "satisfied", "proposed") for s in statuses):
             overall = "partially_completed" if missing else "in_progress"

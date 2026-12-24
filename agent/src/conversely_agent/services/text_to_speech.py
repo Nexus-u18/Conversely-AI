@@ -149,6 +149,10 @@ async def synthesize_to_pcm_frames(
                 frames.append(frame)
                 if cacheable:
                     pcm_chunks.append(bytes(frame.data))
+        if not frames or not any(frame.samples_per_channel for frame in frames):
+            raise ValueError("No audio received from speech provider")
+        if any(frame.sample_rate != sample_rate or frame.num_channels != 1 for frame in frames):
+            raise ValueError("Unexpected speech audio format")
         if usage_tracker:
             usage_tracker.record_tts(characters=len(text), cache_hit=False)
         if cacheable and cache is not None and pcm_chunks:

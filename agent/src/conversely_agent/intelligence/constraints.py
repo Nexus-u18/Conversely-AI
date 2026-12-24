@@ -78,13 +78,15 @@ _MONEY_RE = re.compile(
     re.IGNORECASE,
 )
 _ADVANCE_RE = re.compile(
-    r"\b(advance|deposit|booking fee|token amount|prepayment|upfront)\b"
+    r"\b(?:transfer|send|pay)\s+(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s*(?:rupees\s+)?(?:now|today|first|immediately|upfront|to confirm)\b"
+    r"|\b(advance|deposit|booking fee|token amount|prepayment|upfront)\b"
     r"|\bpay\s+(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s*(?:now|today|first|immediately|upfront)\b"
     r"|\bpay\s+(?:now|today|upfront)\b",
     re.IGNORECASE,
 )
 _NO_ADVANCE_RE = re.compile(
-    r"\b(no advance|without advance|zero advance|don'?t need.*advance|pay at (?:the )?(?:clinic|desk|counter|venue))\b",
+    r"\b(?:advance|deposit)(?: payment)? (?:is )?(?:not required|not needed|nahi|nahin)\b"
+    r"|\b(no advance|without advance|zero advance|don'?t need.*advance|pay at (?:the )?(?:clinic|desk|counter|venue))\b",
     re.IGNORECASE,
 )
 _TENTATIVE_RE = re.compile(
@@ -189,9 +191,38 @@ def format_hhmm_friendly(hhmm: str | None) -> str:
     return f"{hour12}:{minute:02d} {suffix}" if minute else f"{hour12} {suffix}"
 
 
+# Preserve the transcript verbatim. Normalize only the working copy used for rules.
+_HINDI_TERMS = {
+    **dict(zip(["सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार", "रविवार"], DAYS_OF_WEEK, strict=True)),
+    **dict(zip(["एक", "दो", "तीन", "चार", "पाँच", "छह", "सात", "आठ", "नौ", "दस", "ग्यारह", "बारह"], _WORD_HOURS, strict=True)),
+    "पांच": "five", "बजे": "baje", "शाम": "shaam", "सुबह": "subah",
+    "दोपहर": "dopahar", "सौ": "sau", "हज़ार": "hazaar", "हजार": "hazaar",
+    "रुपये": "rupees", "रुपए": "rupees", "फीस": "fee", "है": "hai", "फुल": "full",
+    "अग्रिम": "advance", "एडवांस": "advance", "भुगतान": "payment", "नहीं": "nahi",
+    "उपलब्ध": "available", "शायद": "shayad", "रद्द": "cancelled", "पक्की": "confirmed",
+    "ओटीपी": "otp", "कन्फर्म": "confirmed", "।": ".",
+}
+_HINDI_TERM_RE = re.compile("|".join(map(re.escape, _HINDI_TERMS)))
+_NUMBER_WORDS = {**_HI_WORD_HOURS, **_WORD_HOURS}
+
+
+def _normalize_speech(text: str) -> str:
+    text = _HINDI_TERM_RE.sub(lambda m: _HINDI_TERMS[m[0]], text.lower())
+    text = re.sub(r"\b([a-z]+) baje\b", lambda m: f"{_NUMBER_WORDS.get(m[1], m[1])} baje", text)
+
+    def amount(m: re.Match) -> str:
+        n = _NUMBER_WORDS.get(m[1])
+        if n is None:
+            return m[0]
+        scale = 100 if m[2] in ("sau", "hundred") else 1000
+        return f"₹{n * scale}"
+
+    return re.sub(r"\b([a-z]+)\s+(sau|hundred|hazaar|hazar|thousand)\b", amount, text)
+
+
 def extract_deterministic_facts(text: str) -> dict[str, Any]:
     """Extract unambiguous day, time, money, and advance-payment mentions with regex."""
-    low = (text or "").lower()
+    text = low = _normalize_speech(text or "")
     facts: dict[str, Any] = {}
 
     # Scan days in order of appearance so "Saturday is booked. Monday at 11 AM?"
@@ -263,21 +294,37 @@ def extract_deterministic_facts(text: str) -> dict[str, Any]:
                     facts["unavailable_day"] = d
                     break
 
+    if re.search(r"\b(?:cancelled|canceled|called off)\b", low) and not re.search(
+        r"\b(?:not|never|isn't|wasn't|if|might|maybe)\b|\?|cancelled nahi", low
+    ):
+        facts["cancelled"] = True
+    if re.search(r"\b(?:not (?:yet )?(?:confirmed|booked)|unconfirmed|confirmed nahi|nahi confirmed)\b", low) and "?" not in low:
+        facts["withdrawn"] = True
+    if has_tentative_hedging(low):
+        facts["tentative"] = True
+    if re.search(r"\b(actually|correction|i meant|rather than|instead of|sorry,? it.s)\b", low):
+        facts["correction"] = True
+
     # Confirmation only when explicit positive booking/confirmation wording is present
     # and NO tentative hedging ("might", "maybe", "probably", ...) is used.
     if (
-        not has_tentative_hedging(low)
+        not facts.get("tentative")
+        and not facts.get("cancelled")
+        and not re.search(r"\?|\b(not|never|unconfirmed|isn.t|wasn.t|haven.t|hasn.t|if|nahi|nahin|can you|please confirm)\b", low)
         and re.search(
-            r"\b(confirmed?|appointment is booked|slot is booked for you|booking is confirmed|locked in|fixed|see you on|all set for)\b",
+            r"\b(confirmed|appointment is booked|slot is booked for you|booking is confirmed|locked in|fixed|see you on|all set for)\b",
             low,
         )
         and not re.search(
-            r"\b(is booked\b(?!\s+for\s+you)|fully booked|completely booked|already booked|not booked)\b",
+            r"\b((?<!appointment )is booked\b(?!\s+for\s+you)|fully booked|completely booked|already booked|not booked)\b",
             low,
         )
     ):
         facts["caller_confirmed"] = True
 
+    if facts.get("caller_confirmed") and ("appointment is booked" in low or "slot is booked for you" in low):
+        facts.pop("slot_unavailable", None)
+        facts.pop("unavailable_day", None)
     return facts
 
 
@@ -442,7 +489,7 @@ def check_time_availability(
             )
 
     # Check day constraint (only warn if preferred_day is set and proposed_day is neither preferred nor alternative)
-    if prop_day and constraints.preferred_day:
+    if prop_day and (constraints.preferred_day or constraints.alternative_days):
         allowed_days = {normalize_day(constraints.preferred_day)}
         allowed_days.update(normalize_day(d) for d in constraints.alternative_days)
         allowed_days.discard(None)
@@ -629,7 +676,7 @@ def extract_constraints_from_goal_text(goal_text: str) -> UserConstraints:
 
     available_after: str | None = None
     m_after = re.search(
-        r"\bafter\s+((?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*(?:a\.?m\.?|p\.?m\.?)?|(?:[01]?\d|2[0-3]):[0-5]\d)",
+        r"\bafter\s+((?:(?:[01]?\d|2[0-3]):[0-5]\d|1[0-2]|0?[1-9])\s*(?:a\.?m\.?|p\.?m\.?)?)",
         low,
     )
     if m_after:
@@ -640,7 +687,7 @@ def extract_constraints_from_goal_text(goal_text: str) -> UserConstraints:
 
     available_before: str | None = None
     m_before = re.search(
-        r"\bbefore\s+((?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*(?:a\.?m\.?|p\.?m\.?)?|(?:[01]?\d|2[0-3]):[0-5]\d)",
+        r"\bbefore\s+((?:(?:[01]?\d|2[0-3]):[0-5]\d|1[0-2]|0?[1-9])\s*(?:a\.?m\.?|p\.?m\.?)?)",
         low,
     )
     if m_before:

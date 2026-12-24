@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 import httpx
 
 from conversely_agent.communication.schemas import CallSummary
-from conversely_agent.config import Settings
+
+if TYPE_CHECKING:
+    from conversely_agent.config import Settings
 
 logger = logging.getLogger(__name__)
 

@@ -44,7 +44,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     try:
         metadata = parse_dispatch_metadata(ctx.job.metadata)
     except Exception as exc:
-        logger.error("Rejecting dispatch job %s due to invalid metadata: %s", ctx.job.id, exc)
+        logger.error("Rejecting dispatch job %s due to invalid metadata: %s", ctx.job.id, type(exc).__name__)
         return
 
     # SUBSCRIBE_NONE guarantees we only ever subscribe to regular_user's audio track

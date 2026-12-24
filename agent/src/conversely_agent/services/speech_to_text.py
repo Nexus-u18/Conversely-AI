@@ -14,7 +14,7 @@ from conversely_agent.usage_tracker import UsageTracker
 
 logger = logging.getLogger(__name__)
 
-_NORM_RE = re.compile(r"[^a-z0-9\s]+")
+_NORM_RE = re.compile(r"[^\w\s\u0900-\u097f]+")
 
 
 def _tokenize_for_echo(text: str) -> set[str]:

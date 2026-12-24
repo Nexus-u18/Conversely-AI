@@ -28,6 +28,8 @@ SCHEMA_VERSION = "1.0"
 FieldStatus = Literal[
     "pending",
     "proposed",
+    "accepted",
+    "cancelled",
     "satisfied",
     "conflict",
     "rejected",

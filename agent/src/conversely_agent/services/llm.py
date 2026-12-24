@@ -194,7 +194,10 @@ class LLMService:
                 raise RuntimeError("GOOGLE_API_KEY / GEMINI_API_KEY is not configured")
             from google import genai
 
-            self._gemini_client = genai.Client(api_key=key)
+            self._gemini_client = genai.Client(
+                api_key=key,
+                http_options={"retry_options": {"attempts": 1}},
+            )
         return self._gemini_client
 
     async def _call_groq(self, system_prompt: str, user_prompt: str) -> LLMGenerationResult:
@@ -229,6 +232,8 @@ class LLMService:
                 )
                 content = completion.choices[0].message.content or "{}"
                 parsed = TurnAnalysisOutput.model_validate(json.loads(_strip_json_fences(content)))
+                if not parsed.suggested_replies:
+                    raise ValueError("No usable replies")
                 usage = getattr(completion, "usage", None)
                 in_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
                 out_tok = int(getattr(usage, "completion_tokens", 0) or 0)
@@ -257,7 +262,7 @@ class LLMService:
                         continue
                 break
 
-        raise RuntimeError(f"Groq call failed: {type(last_exc).__name__}: {str(last_exc)[:200]}")
+        raise RuntimeError(f"Groq call failed: {type(last_exc).__name__}")
 
     async def _call_gemini(self, system_prompt: str, user_prompt: str) -> LLMGenerationResult:
         client = self._get_gemini_client()
@@ -266,8 +271,7 @@ class LLMService:
         t0 = time.perf_counter()
         try:
             response = await asyncio.wait_for(
-                asyncio.to_thread(
-                    client.models.generate_content,
+                client.aio.models.generate_content(
                     model=self._gemini_model,
                     contents=user_prompt,
                     config=types.GenerateContentConfig(
@@ -281,6 +285,8 @@ class LLMService:
             )
             content = getattr(response, "text", "") or "{}"
             parsed = TurnAnalysisOutput.model_validate(json.loads(_strip_json_fences(content)))
+            if not parsed.suggested_replies:
+                raise ValueError("No usable replies")
             meta = getattr(response, "usage_metadata", None)
             in_tok = int(getattr(meta, "prompt_token_count", 0) or 0)
             out_tok = int(getattr(meta, "candidates_token_count", 0) or 0)
@@ -296,7 +302,7 @@ class LLMService:
             )
         except Exception as exc:
             self._usage.record_llm("gemini", failed=True)
-            raise RuntimeError(f"Gemini call failed: {type(exc).__name__}: {str(exc)[:160]}") from exc
+            raise RuntimeError(f"Gemini call failed: {type(exc).__name__}") from exc
 
     async def analyze_turn(self, system_prompt: str, user_prompt: str) -> LLMGenerationResult:
         """Call primary provider (Groq); fall back to backup (Gemini) only on error."""
@@ -318,12 +324,15 @@ class LLMService:
                     continue
                 return await self._call_gemini(system_prompt, user_prompt)
             except Exception as exc:
-                logger.warning("LLM provider '%s' failed, checking fallback: %s", provider, exc)
-                errors.append(str(exc))
+                logger.warning("LLM provider '%s' failed, checking fallback: %s", provider, type(exc).__name__)
+                errors.append(f"{provider}: {type(exc).__name__}")
 
         raise RuntimeError("All LLM providers failed: " + " | ".join(errors))
 
     async def aclose(self) -> None:
+        if self._gemini_client is not None:
+            await self._gemini_client.aio.aclose()
+            self._gemini_client.close()
         if self._groq_client is not None:
             close_fn = getattr(self._groq_client, "close", None)
             if callable(close_fn):
