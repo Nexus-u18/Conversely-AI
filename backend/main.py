@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 import time
@@ -147,11 +148,11 @@ class CallTokenRequestPayload(BaseModel):
     aiInstructions: str | None = None
     # Extended optional pre-call fields (all backwards-compatible with existing frontend)
     goalText: str | None = None
-    purpose: str | None = None
+    purpose: str | None = Field(default=None, max_length=120)
     language: str = Field(default="en-IN")
-    tone: str | None = None
-    openingMessage: str | None = None
-    additionalContext: str | None = None
+    tone: str | None = Field(default=None, max_length=60)
+    openingMessage: str | None = Field(default=None, max_length=500)
+    additionalContext: str | None = Field(default=None, max_length=1000)
     constraints: dict[str, Any] | None = None
     dispatchImmediately: bool = False
 
@@ -314,7 +315,9 @@ async def _ensure_agent_dispatched(call_row: Any) -> tuple[bool, str | None]:
             existing = conn.execute(
                 "SELECT agent_dispatch_id FROM calls WHERE id = ?", (call_row["id"],)
             ).fetchone()
-            return (True, existing["agent_dispatch_id"] if existing else None)
+            if not existing or not existing["agent_dispatch_id"]:
+                raise HTTPException(status_code=409, detail="Agent dispatch already in progress.")
+            return (True, existing["agent_dispatch_id"])
 
     try:
         dispatch_id = await dispatch_agent(room_name=call_row["room_name"], metadata_json=metadata)
@@ -748,6 +751,14 @@ async def create_call_token(
     if payload.recipientId == caller["id"]:
         raise HTTPException(status_code=400, detail="You cannot call yourself.")
 
+    try:
+        constraints = normalize_constraints(payload.constraints)
+        budget = constraints.get("max_budget", 0)
+        if not math.isfinite(budget) or budget < 0:
+            raise ValueError
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid call preferences.") from exc
+
     with db_conn() as conn:
         recipient = conn.execute(
             "SELECT id, phone_number, display_name, bio, avatar_url, created_at FROM users WHERE id = ?",
@@ -781,7 +792,6 @@ async def create_call_token(
             call_id = f"c_{uuid.uuid4().hex[:12]}"
             room_name = f"call-{call_id}"
             goal_text = (payload.goalText or payload.aiInstructions or "").strip()
-            constraints = normalize_constraints(payload.constraints)
             conn.execute(
                 """
                 INSERT INTO calls (
@@ -851,7 +861,7 @@ async def accept_call(call_id: str, authorization: str | None = Header(default=N
             raise HTTPException(status_code=404, detail="Call not found.")
         if row["recipient_id"] != user["id"]:
             raise HTTPException(status_code=403, detail="Only the recipient can accept this call.")
-        if row["status"] in ("declined", "cancelled", "completed", "failed"):
+        if row['status'] not in ('ringing', 'active') or (row['status'] == 'ringing' and int(time.time()) - row['created_epoch'] > 90):
             raise HTTPException(status_code=409, detail=f"Call is already {row['status']}.")
 
         now_epoch = int(time.time())
@@ -864,7 +874,21 @@ async def accept_call(call_id: str, authorization: str | None = Header(default=N
             conn.commit()
         row = _fetch_call_joined(conn, call_id)
 
-    dispatched, dispatch_id = await _ensure_agent_dispatched(row)
+    try:
+        dispatched, dispatch_id = await _ensure_agent_dispatched(row)
+    except HTTPException:
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE calls SET status = 'ringing', accepted_at = NULL WHERE id = ? AND status = 'active' AND agent_dispatched = 0",
+                (call_id,),
+            )
+            conn.commit()
+        raise
+    with db_conn() as conn:
+        current = _fetch_call_joined(conn, call_id)
+    if current["status"] != "active":
+        await delete_room_safely(row["room_name"])
+        raise HTTPException(status_code=409, detail="Call ended during acceptance.")
     recipient_identity = participant_identity(user["id"], mode=row["mode"], role="recipient")
     token = mint_access_token(
         room_name=row["room_name"],
@@ -899,6 +923,8 @@ async def reject_call(call_id: str, authorization: str | None = Header(default=N
             raise HTTPException(status_code=404, detail="Call not found.")
         if row["recipient_id"] != user["id"]:
             raise HTTPException(status_code=403, detail="Only the recipient can reject this call.")
+        if row["status"] != "ringing":
+            raise HTTPException(status_code=409, detail="Call is no longer ringing.")
         conn.execute(
             "UPDATE calls SET status = 'declined', ended_at = ?, updated_epoch = ? WHERE id = ?",
             (utc_now_iso(), int(time.time()), call_id),
@@ -917,6 +943,8 @@ async def cancel_call(call_id: str, authorization: str | None = Header(default=N
             raise HTTPException(status_code=404, detail="Call not found.")
         if row["caller_id"] != user["id"]:
             raise HTTPException(status_code=403, detail="Only the caller can cancel this call.")
+        if row["status"] != "ringing":
+            raise HTTPException(status_code=409, detail="Call is no longer ringing.")
         conn.execute(
             "UPDATE calls SET status = 'cancelled', ended_at = ?, updated_epoch = ? WHERE id = ?",
             (utc_now_iso(), int(time.time()), call_id),
@@ -938,7 +966,7 @@ async def end_call(call_id: str, authorization: str | None = Header(default=None
 
         now_epoch = int(time.time())
         duration = max(0, now_epoch - int(row["created_epoch"])) if row["status"] == "active" else row["duration_seconds"]
-        final_status = "completed" if row["status"] in ("active", "completed") else row["status"]
+        final_status = {"active": "completed", "ringing": "cancelled"}.get(row["status"], row["status"])
         conn.execute(
             """
             UPDATE calls
@@ -978,6 +1006,8 @@ def persist_call_summary(
     x_agent_secret: str | None = Header(default=None),
 ):
     _verify_agent_secret(x_agent_secret)
+    if payload.call_id and payload.call_id != call_id:
+        raise HTTPException(status_code=422, detail="Mismatched summary call.")
 
     with db_conn() as conn:
         call_row = conn.execute("SELECT id, caller_id FROM calls WHERE id = ?", (call_id,)).fetchone()

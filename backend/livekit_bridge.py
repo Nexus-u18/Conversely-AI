@@ -102,6 +102,9 @@ def normalize_constraints(raw: dict[str, Any] | None) -> dict[str, Any]:
         out["currency"] = "INR"
 
     # Preserve meaningful False for advance_payment_allowed!
+    for name in ("advance_payment_allowed", "advancePaymentAllowed"):
+        if raw.get(name) is not None and not isinstance(raw[name], bool):
+            raise ValueError("Expected a boolean for advance payment")
     if "advance_payment_allowed" in raw and raw["advance_payment_allowed"] is not None:
         out["advance_payment_allowed"] = bool(raw["advance_payment_allowed"])
     elif "advancePaymentAllowed" in raw and raw["advancePaymentAllowed"] is not None:

@@ -299,3 +299,69 @@ def test_reject_and_cancel_call_cleanup(test_env) -> None:
     assert c.post(f"/calls/{cid2}/cancel", headers={"Authorization": f"Bearer {tok_b}"}).status_code == 403
     can = c.post(f"/calls/{cid2}/cancel", headers={"Authorization": f"Bearer {tok_a}"})
     assert can.status_code == 200 and can.json()["status"] == "cancelled"
+
+
+def _audit_pair(env):
+    caller = env["seed_user"]("caller", "+919811000001", "Test caller")
+    receiver = env["seed_user"]("receiver", "+919811000002", "Test receiver")
+    return ({"Authorization": f"Bearer {caller}"}, {"Authorization": f"Bearer {receiver}"})
+
+
+def test_terminal_transitions_and_early_exit(test_env):
+    c = test_env["client"]
+    a, b = _audit_pair(test_env)
+    payload = {"recipientId": "receiver", "mode": "ai_assisted"}
+    cid = c.post("/calls/token", headers=a, json=payload).json()["callId"]
+    assert c.post(f"/calls/{cid}/end", headers=a).json()["status"] == "cancelled"
+    assert not c.get("/calls/incoming", headers=b).json()
+    assert c.post(f"/calls/{cid}/accept", headers=b).status_code == 409
+    assert c.post(f"/calls/{cid}/reject", headers=b).status_code == 409
+    assert not test_env["dispatches"]
+    cid = c.post("/calls/token", headers=a, json=payload).json()["callId"]
+    assert c.post(f"/calls/{cid}/accept", headers=b).status_code == 200
+    assert c.post(f"/calls/{cid}/cancel", headers=a).status_code == 409
+    assert c.post(f"/calls/{cid}/reject", headers=b).status_code == 409
+    assert c.post(f"/calls/{cid}/end", headers=b).json()["status"] == "completed"
+
+
+def test_reject_invalid_agent_preferences_and_retry_dispatch(test_env, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    c = test_env["client"]
+    a, b = _audit_pair(test_env)
+    base = {"recipientId": "receiver", "mode": "ai_assisted"}
+    for patch in [{"tone": "x"*61}, {"constraints": {"maxBudget": "oops"}},
+                  {"constraints": {"maxBudget": -1}}, {"constraints": {"advancePaymentAllowed": "false"}}]:
+        assert c.post("/calls/token", headers=a, json=base | patch).status_code == 422
+    cid = c.post("/calls/token", headers=a, json=base).json()["callId"]
+    monkeypatch.setattr(api_main, "dispatch_agent", AsyncMock(side_effect=[TimeoutError(), "retry"]))
+    assert c.post(f"/calls/{cid}/accept", headers=b).status_code == 502
+    assert c.get("/calls/incoming", headers=b).json()[0]["id"] == cid
+    assert c.post(f"/calls/{cid}/accept", headers=b).json()["agentDispatchId"] == "retry"
+
+
+@pytest.mark.asyncio
+async def test_agent_callback_to_real_asgi_and_sqlite(test_env, monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+    from pydantic import SecretStr
+
+    from conversely_agent.communication.schemas import CallSummary
+    from conversely_agent.services.backend_client import post_call_summary
+
+    c = test_env["client"]
+    a, b = _audit_pair(test_env)
+    cid = c.post("/calls/token", headers=a, json={"recipientId":"receiver","mode":"ai_assisted"}).json()["callId"]
+    assert c.post(f"/calls/{cid}/accept", headers=b).is_success
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(
+        transport=httpx.ASGITransport(app=api_main.app), **kwargs))
+    settings = SimpleNamespace(backend_base_url="http://testserver",
+                               agent_shared_secret=SecretStr(api_main.agent_shared_secret()))
+    summary = CallSummary(call_id=cid, goal="Appointment", goal_status="unresolved",
+                          unresolved_items=["Time changed"])
+    assert await post_call_summary(settings, summary)
+    assert await post_call_summary(settings, summary)
+    assert c.get(f"/calls/{cid}/summary", headers=a).json()["unresolvedItems"] == ["Time changed"]
+    assert c.get(f"/calls/{cid}/summary", headers=b).status_code == 403
