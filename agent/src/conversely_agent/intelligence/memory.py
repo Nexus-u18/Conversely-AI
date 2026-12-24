@@ -1,0 +1,296 @@
+"""Isolated per-room structured conversation memory.
+
+Strictly distinguishes:
+- Proposed (caller offered something)
+- Requested (user asked for something)
+- Accepted (user explicitly approved a reply accepting it)
+- Confirmed (caller confirmed the detail)
+- Disputed (contradiction reopened a confirmed field — never silently overwritten!)
+- Rejected (user/caller rejected an offer)
+- Unresolved (still ambiguous or unconfirmed)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from conversely_agent.communication.schemas import (
+    ConflictInfo,
+    FieldStatus,
+    GoalRequirementItem,
+    SuggestedReply,
+    UserConstraints,
+)
+from conversely_agent.intelligence.constraints import format_hhmm_friendly
+
+
+@dataclass
+class TurnRecord:
+    turn_id: str
+    speaker: str  # "regular_user" | "assisted_user"
+    text: str
+    extracted_facts: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class FieldState:
+    value: Any = None
+    status: FieldStatus = "pending"
+    previous_confirmed_value: Any = None
+    detail: str | None = None
+
+
+class ConversationMemory:
+    """Bounded, room-isolated structured state for one active Conversely AI call."""
+
+    MAX_HISTORY_TURNS = 10
+
+    def __init__(
+        self,
+        *,
+        call_id: str,
+        goal_text: str = "",
+        language: str = "en-IN",
+        constraints: UserConstraints | None = None,
+    ) -> None:
+        self.call_id = call_id
+        self.goal_text = goal_text.strip()
+        self.language = language or "en-IN"
+        self.constraints = constraints or UserConstraints()
+
+        self.turns: list[TurnRecord] = []
+        self.turn_counter = 0
+
+        # Active suggestion cache per turn_id so RPC selected_reply resolves exact text
+        self.suggestions_by_turn: dict[str, dict[str, SuggestedReply]] = {}
+        self.latest_turn_id: str | None = None
+
+        # Structured field tracking
+        self.fields: dict[str, FieldState] = {}
+        self.confirmed_details: dict[str, Any] = {}
+        self.tentative_offers: list[dict[str, Any]] = []
+        self.rejected_offers: list[dict[str, Any]] = []
+        self.disputed_items: list[dict[str, Any]] = []
+        self.pending_questions: list[str] = []
+        self.active_conflicts: list[ConflictInfo] = []
+        self.extra_details: dict[str, Any] = {}  # e.g. doctor name, address, ref number
+
+        # Request-ID deduplication set for RPC safety
+        self.processed_request_ids: set[str] = set()
+
+    def next_turn_id(self) -> str:
+        self.turn_counter += 1
+        return f"turn_{self.turn_counter:02d}"
+
+    def register_request_id(self, request_id: str) -> bool:
+        """Return True if request_id is new; False if it is a duplicate."""
+        if request_id in self.processed_request_ids:
+            return False
+        self.processed_request_ids.add(request_id)
+        return True
+
+    def add_caller_turn(
+        self,
+        turn_id: str,
+        text: str,
+        extracted_facts: dict[str, Any] | None = None,
+    ) -> None:
+        self.turns.append(
+            TurnRecord(
+                turn_id=turn_id,
+                speaker="regular_user",
+                text=text,
+                extracted_facts=dict(extracted_facts or {}),
+            )
+        )
+        self.latest_turn_id = turn_id
+
+    def add_user_spoken_turn(self, turn_id: str, text: str) -> None:
+        self.turns.append(TurnRecord(turn_id=turn_id, speaker="assisted_user", text=text))
+
+    def store_suggestions(self, turn_id: str, replies: list[SuggestedReply]) -> None:
+        self.suggestions_by_turn[turn_id] = {r.id: r for r in replies}
+        self.latest_turn_id = turn_id
+
+    def resolve_suggestion(self, turn_id: str, reply_id: str) -> SuggestedReply | None:
+        return self.suggestions_by_turn.get(turn_id, {}).get(reply_id)
+
+    def apply_extracted_facts(
+        self,
+        facts: dict[str, Any],
+        conflicts: list[ConflictInfo],
+        *,
+        turn_id: str,
+    ) -> None:
+        """Merge caller-extracted facts into structured memory safely."""
+        self.active_conflicts = list(conflicts)
+        contradiction_fields = {
+            c.field for c in conflicts if c.kind == "contradiction" and c.field
+        }
+        constraint_conflict_fields = {
+            c.field for c in conflicts if c.kind != "contradiction" and c.field
+        }
+
+        if facts.get("slot_unavailable") and facts.get("day"):
+            self.rejected_offers.append(
+                {
+                    "turn_id": turn_id,
+                    "day": facts["day"],
+                    "time": facts.get("time"),
+                    "reason": "Caller reported unavailable / fully booked",
+                }
+            )
+
+        caller_confirmed = bool(facts.get("caller_confirmed"))
+
+        for key in ("day", "time", "price", "advance_payment_required", "advance_amount"):
+            if key not in facts or facts[key] is None:
+                continue
+            val = facts[key]
+            existing = self.fields.get(key)
+
+            # Never silently overwrite a confirmed value when a contradiction occurs
+            if key in contradiction_fields and existing and existing.status == "confirmed":
+                prev_val = existing.value
+                self.fields[key] = FieldState(
+                    value=prev_val,
+                    status="disputed",
+                    previous_confirmed_value=prev_val,
+                    detail=f"Conflicting new value mentioned: {val}",
+                )
+                self.disputed_items.append(
+                    {
+                        "turn_id": turn_id,
+                        "field": key,
+                        "previous_confirmed": prev_val,
+                        "new_value": val,
+                        "status": "disputed",
+                    }
+                )
+                # Keep out of confirmed_details until re-verified
+                self.confirmed_details.pop(key, None)
+                continue
+
+            if key in constraint_conflict_fields or (key == "advance_payment_required" and "advance_payment" in constraint_conflict_fields):
+                self.fields[key] = FieldState(
+                    value=val,
+                    status="conflict",
+                    detail="Violates user constraint",
+                )
+                self.tentative_offers.append({"turn_id": turn_id, "field": key, "value": val, "status": "conflict"})
+                continue
+
+            if caller_confirmed and not facts.get("slot_unavailable"):
+                self.fields[key] = FieldState(value=val, status="confirmed")
+                self.confirmed_details[key] = val
+            else:
+                if existing and existing.status == "confirmed":
+                    continue
+                self.fields[key] = FieldState(value=val, status="proposed")
+                offer = {"turn_id": turn_id, "field": key, "value": val, "status": "proposed"}
+                if offer not in self.tentative_offers:
+                    self.tentative_offers.append(offer)
+
+        # Store descriptive non-conflicting metadata (e.g. doctor, clinic, ref_id)
+        for extra_key in ("doctor", "location", "address", "reference_id", "service"):
+            if facts.get(extra_key):
+                self.extra_details[extra_key] = facts[extra_key]
+                if caller_confirmed:
+                    self.confirmed_details[extra_key] = facts[extra_key]
+
+    def recent_turns_text(self) -> str:
+        """Compact rolling window of recent turns for token-efficient LLM prompts."""
+        window = self.turns[-self.MAX_HISTORY_TURNS :]
+        if not window:
+            return "(no previous turns)"
+        lines: list[str] = []
+        for t in window:
+            role = "Caller" if t.speaker == "regular_user" else "User(spoken)"
+            lines.append(f"[{t.turn_id}] {role}: {t.text}")
+        return "\n".join(lines)
+
+    def compact_state_summary(self) -> dict[str, Any]:
+        """Minimal JSON snapshot of structured memory for LLM context."""
+        return {
+            "goal": self.goal_text,
+            "constraints": self.constraints.model_dump(exclude_none=True, exclude={"private_notes"}),
+            "confirmed": self.confirmed_details,
+            "fields": {
+                k: {"value": v.value, "status": v.status}
+                for k, v in self.fields.items()
+            },
+            "disputed_count": len(self.disputed_items),
+            "rejected_days": [r.get("day") for r in self.rejected_offers if r.get("day")],
+            "extras": self.extra_details,
+        }
+
+    def build_goal_items(self) -> tuple[list[GoalRequirementItem], list[str], str]:
+        """Build live goal tracking rows, missing info list, and overall status."""
+        items: list[GoalRequirementItem] = []
+        missing: list[str] = []
+
+        if self.constraints.preferred_day or self.constraints.alternative_days or "day" in self.fields:
+            f = self.fields.get("day")
+            if f:
+                items.append(GoalRequirementItem(key="day", label="Preferred day", status=f.status, value=f.value, detail=f.detail))
+            else:
+                items.append(GoalRequirementItem(key="day", label="Preferred day", status="pending"))
+                missing.append("Confirmed day")
+
+        if self.constraints.available_after or self.constraints.available_before or "time" in self.fields:
+            f = self.fields.get("time")
+            if f:
+                items.append(
+                    GoalRequirementItem(
+                        key="time",
+                        label="Preferred time",
+                        status=f.status,
+                        value=format_hhmm_friendly(str(f.value)) if f.value else None,
+                        detail=f.detail,
+                    )
+                )
+            else:
+                items.append(GoalRequirementItem(key="time", label="Preferred time", status="pending"))
+                missing.append("Confirmed time")
+
+        if self.constraints.max_budget is not None or "price" in self.fields:
+            f = self.fields.get("price")
+            if f:
+                status = f.status
+                if status == "proposed" and self.constraints.max_budget is not None and isinstance(f.value, (int, float)):
+                    if f.value <= self.constraints.max_budget:
+                        status = "satisfied"
+                items.append(GoalRequirementItem(key="price", label="Budget / fee", status=status, value=f.value, detail=f.detail))
+            else:
+                items.append(GoalRequirementItem(key="price", label="Budget / fee", status="pending"))
+                missing.append("Fee / price")
+
+        if self.constraints.advance_payment_allowed is False or "advance_payment_required" in self.fields:
+            f = self.fields.get("advance_payment_required")
+            if f:
+                status = f.status
+                if f.value is False and status in ("proposed", "confirmed"):
+                    status = "satisfied" if status == "proposed" else "confirmed"
+                items.append(GoalRequirementItem(key="advance_payment", label="Advance payment rule", status=status, value=f.value, detail=f.detail))
+            else:
+                items.append(GoalRequirementItem(key="advance_payment", label="Advance payment rule", status="pending"))
+                missing.append("Advance payment policy")
+
+        # Overall status
+        statuses = {item.status for item in items}
+        if any(s == "disputed" for s in statuses):
+            overall = "unresolved"
+        elif any(s == "conflict" for s in statuses):
+            overall = "blocked"
+        elif items and all(s in ("confirmed", "satisfied") for s in statuses):
+            overall = "completed"
+        elif any(s in ("confirmed", "satisfied", "proposed") for s in statuses):
+            overall = "partially_completed" if missing else "in_progress"
+        else:
+            overall = "in_progress"
+
+        if not items:
+            missing.append("Caller confirmation")
+
+        return items, missing, overall
