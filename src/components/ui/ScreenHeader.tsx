@@ -10,6 +10,7 @@ interface ScreenHeaderProps {
   subtitle?: string;
   showBack?: boolean;
   onBack?: () => void;
+  backFallback?: string;
   rightAction?: React.ReactNode;
 }
 
@@ -18,6 +19,7 @@ export function ScreenHeader({
   subtitle,
   showBack = false,
   onBack,
+  backFallback = '/',
   rightAction,
 }: ScreenHeaderProps) {
   const handleBack = () => {
@@ -25,6 +27,8 @@ export function ScreenHeader({
       onBack();
     } else if (router.canGoBack()) {
       router.back();
+    } else {
+      router.replace(backFallback as any);
     }
   };
 

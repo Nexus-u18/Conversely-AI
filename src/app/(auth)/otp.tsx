@@ -81,7 +81,7 @@ export default function OtpVerificationScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <ScreenHeader title="Verify number" showBack />
+      <ScreenHeader title="Verify number" showBack backFallback="/(auth)/phone" />
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.flex}>

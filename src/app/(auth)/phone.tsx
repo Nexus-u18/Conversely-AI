@@ -56,7 +56,7 @@ export default function PhoneRegistrationScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <ScreenHeader title="Sign in" showBack />
+      <ScreenHeader title="Sign in" showBack backFallback="/(auth)/welcome" />
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.flex}>
