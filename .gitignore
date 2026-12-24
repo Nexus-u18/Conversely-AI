@@ -1,0 +1,42 @@
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python / uv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Local data / runtime artifacts
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.wav
+*.mp3
+*.pcm
+agent/data/usage_tracker.json
+agent/data/tts_cache/
+agent/data/recordings/
+
+# Node / frontend / mobile (for teammate)
+node_modules/
+.expo/
+.next/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
