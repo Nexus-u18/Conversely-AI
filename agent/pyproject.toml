@@ -1,0 +1,48 @@
+[project]
+name = "conversely-agent"
+version = "0.1.0"
+description = "Conversely AI — human-in-the-loop real-time assistive voice agent (LiveKit + Sarvam + Groq/Gemini)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "livekit>=1.0.0",
+    "livekit-agents[sarvam]>=1.8.6,<2",
+    "livekit-api>=1.0.0",
+    "groq>=0.18.0",
+    "google-genai>=1.0.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "python-dotenv>=1.0.1",
+    "httpx>=0.28.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.9.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/conversely_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "live: marks tests that hit real external APIs (skipped by default to conserve credits)",
+]
+addopts = "-m 'not live'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]

@@ -67,3 +67,10 @@ venv/
 # Temporary files
 *.log
 *.tmp
+
+# Agent runtime data & generated audio fixtures (do NOT ignore assets/sounds/*.wav)
+agent/data/
+agent/*.pcm
+agent/*.wav
+agent/*.mp3
+agent/.env
