@@ -154,30 +154,11 @@ class ConverselyCallSession:
         for participant in self._room.remote_participants.values():
             self._maybe_subscribe_participant(participant)
 
-        # Notify assisted user privately that the agent is ready (opening draft NEVER auto-spoken!)
-        ready_quick_replies = get_quick_replies(self._meta.language)
-        if self._meta.opening_message and self._meta.opening_message.strip():
-            from conversely_agent.communication.schemas import SuggestedReply
-
-            ready_quick_replies.insert(
-                0,
-                SuggestedReply(
-                    id="opening_draft",
-                    text=self._meta.opening_message.strip(),
-                    intent="opening",
-                ),
-            )
-        await self._emitter.send_private(
-            AgentReadyEvent(
-                call_id=self._meta.call_id,
-                language=self._meta.language,
-                goal_text=self._meta.goal_text,
-                llm_primary=self._settings.llm_primary_provider,
-                quick_replies=ready_quick_replies,
-            )
-        )
-        await self._emitter.send_private(self._engine.build_goal_event())
+        # Notify assisted user privately when present (avoids dropping agent_ready if
+        # the agent joins before the assisted user finishes WebRTC connection).
         await self._emitter.send_public_status(SpeakingStatusEvent(status="idle"))
+        if self._meta.assisted_user_identity in self._room.remote_participants:
+            await self._send_ready_bundle()
 
         logger.info(
             "ConverselyCallSession ready (call_id=%s, regular=%s, assisted=%s)",
@@ -269,6 +250,8 @@ class ConverselyCallSession:
         @self._room.on("participant_connected")
         def on_participant_connected(participant: rtc.RemoteParticipant) -> None:
             self._maybe_subscribe_participant(participant)
+            if participant.identity == self._meta.assisted_user_identity:
+                asyncio.create_task(self._send_ready_bundle())
 
         @self._room.on("reconnecting")
         def on_reconnecting() -> None:
@@ -289,6 +272,32 @@ class ConverselyCallSession:
         @self._room.on("disconnected")
         def on_room_disconnected(_: Any = None) -> None:
             self._shutdown_event.set()
+
+    async def _send_ready_bundle(self) -> None:
+        """Send private agent_ready (with optional opening_draft) + current goal progress."""
+        ready_quick_replies = get_quick_replies(self._meta.language)
+        if self._meta.opening_message and self._meta.opening_message.strip():
+            from conversely_agent.communication.schemas import SuggestedReply
+
+            ready_quick_replies.insert(
+                0,
+                SuggestedReply(
+                    id="opening_draft",
+                    text=self._meta.opening_message.strip(),
+                    intent="opening",
+                ),
+            )
+        with contextlib.suppress(Exception):
+            await self._emitter.send_private(
+                AgentReadyEvent(
+                    call_id=self._meta.call_id,
+                    language=self._meta.language,
+                    goal_text=self._meta.goal_text,
+                    llm_primary=self._settings.llm_primary_provider,
+                    quick_replies=ready_quick_replies,
+                )
+            )
+            await self._emitter.send_private(self._engine.build_goal_event())
 
     async def _safe_send_activity(self, status: str) -> None:
         with contextlib.suppress(Exception):

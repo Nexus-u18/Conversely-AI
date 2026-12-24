@@ -1,5 +1,5 @@
 import '@/utils/registerLiveKit';
-import { router, Stack } from 'expo-router';
+import { router, Stack, usePathname } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect } from 'react';
@@ -14,12 +14,15 @@ SplashScreen.preventAutoHideAsync();
 
 function RootNavigator() {
   const { isAuthenticated } = useAuth();
+  const pathname = usePathname();
 
   useEffect(() => {
     if (!isAuthenticated) {
       router.replace('/(auth)/welcome');
+    } else if (pathname === '/welcome') {
+      router.replace('/(tabs)');
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, pathname]);
 
   return (
     <Stack

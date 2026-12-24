@@ -1,6 +1,6 @@
-import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
-import { authService } from '@/services/api';
+import { authService, userService } from '@/services/api';
 import type { ApiResult, AuthSession, UserProfile } from '@/types';
 
 interface AuthContextValue {
@@ -27,6 +27,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [pendingPhone, setPendingPhone] = useState<string | null>(null);
   const [pendingChallengeId, setPendingChallengeId] = useState<string | null>(null);
   const [keepSignedIn, setKeepSignedIn] = useState(true);
+
+  // Strictly dev-only local test session hydration (validates real token against backend;
+  // completely disabled in production builds and never bypasses server authentication).
+  useEffect(() => {
+    if (!__DEV__ || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const devToken = params.get('devToken');
+    const devUserId = params.get('devUserId');
+    if (!devToken || !devUserId) return;
+
+    let active = true;
+    (async () => {
+      const res = await userService.getById(devUserId, devToken);
+      if (!active || !res.ok) return;
+      setSession({ accessToken: devToken, user: res.data });
+      // Strip token from browser address bar immediately after hydration
+      const cleanUrl = window.location.pathname;
+      window.history.replaceState({}, '', cleanUrl);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const requestOtp = useCallback(async (phoneNumber: string) => {
     setIsLoading(true);
