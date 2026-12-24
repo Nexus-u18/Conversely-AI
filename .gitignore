@@ -1,0 +1,69 @@
+
+# Dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native builds
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+/ios
+/android
+
+# Metro
+.metro-health-check*
+
+# Debug logs
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# Operating system
+.DS_Store
+*.pem
+Thumbs.db
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+backend/.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+venv/
+.venv/
+.pytest_cache/
+.mypy_cache/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# TypeScript
+*.tsbuildinfo
+
+# IDE and editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Claude local settings
+.claude/settings.local.json
+
+# Temporary files
+*.log
+*.tmp
