@@ -33,6 +33,7 @@ packages = ["src/conversely_agent"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "live: marks tests that hit real external APIs (skipped by default to conserve credits)",
 ]

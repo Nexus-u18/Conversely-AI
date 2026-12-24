@@ -26,7 +26,6 @@ from conversely_agent.logging_utils import configure_logging
 from conversely_agent.services.llm import LLMService
 from conversely_agent.services.speech_to_text import create_sarvam_stt
 from conversely_agent.services.text_to_speech import (
-    create_sarvam_tts,
     resolve_tts_speaker,
     synthesize_to_pcm_frames,
 )
@@ -91,22 +90,35 @@ async def run_smoke_tests() -> dict:
         results["gemini"] = {"ok": False, "error": str(exc)[:160]}
     await llm.aclose()
 
-    # 4. Sarvam TTS (1 tiny phrase: 19 chars!)
+    # 4. Sarvam TTS (1 tiny phrase: 18 chars!) — pass aiohttp session for standalone mode
     t0 = time.perf_counter()
     try:
-        tts = create_sarvam_tts(settings, language="en-IN")
+        import aiohttp
+
+        from livekit.plugins import sarvam
+
         speaker = resolve_tts_speaker(settings.sarvam_tts_model, settings.sarvam_tts_speaker, "en-IN")
-        frames = await synthesize_to_pcm_frames(
-            tts,
-            "Hello, one moment.",
-            sample_rate=settings.sarvam_tts_sample_rate,
-            usage_tracker=tracker,
-            language="en-IN",
-            model=settings.sarvam_tts_model,
-            speaker=speaker,
-            cacheable=False,
-        )
-        await tts.aclose()
+        async with aiohttp.ClientSession() as http_session:
+            tts = sarvam.TTS(
+                model=settings.sarvam_tts_model,
+                target_language_code="en-IN",
+                speaker=speaker,
+                speech_sample_rate=settings.sarvam_tts_sample_rate,
+                num_channels=1,
+                api_key=settings.sarvam_api_key.get_secret_value(),
+                http_session=http_session,
+            )
+            frames = await synthesize_to_pcm_frames(
+                tts,
+                "Hello, one moment.",
+                sample_rate=settings.sarvam_tts_sample_rate,
+                usage_tracker=tracker,
+                language="en-IN",
+                model=settings.sarvam_tts_model,
+                speaker=speaker,
+                cacheable=False,
+            )
+            await tts.aclose()
         total_samples = sum(f.samples_per_channel for f in frames)
         results["sarvam_tts"] = {
             "ok": len(frames) > 0,

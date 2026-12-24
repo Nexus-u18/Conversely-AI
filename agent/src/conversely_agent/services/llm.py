@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 class ExtractedOfferPayload(BaseModel):
