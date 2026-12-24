@@ -39,6 +39,16 @@ export default function PreCallScreen() {
     params.mode === 'ai_assisted' ? 'ai_assisted' : 'direct',
   );
   const [instructions, setInstructions] = useState('');
+  const [showPrefs, setShowPrefs] = useState(false);
+  const [language, setLanguage] = useState<'en-IN' | 'hi-IN' | 'hinglish'>('en-IN');
+  const [purpose, setPurpose] = useState('');
+  const [preferredDay, setPreferredDay] = useState('');
+  const [availableAfter, setAvailableAfter] = useState('');
+  const [maxBudget, setMaxBudget] = useState('');
+  const [noAdvance, setNoAdvance] = useState(false);
+  const [tone, setTone] = useState('');
+  const [openingMessage, setOpeningMessage] = useState('');
+  const [additionalContext, setAdditionalContext] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const recipientName = params.recipientName || 'Recipient';
@@ -47,18 +57,35 @@ export default function PreCallScreen() {
 
   const handleStart = () => {
     if (mode === 'ai_assisted' && instructions.trim().length < 5) {
-      setError('Tell the AI assistant what to communicate before starting the call.');
+      setError('Tell the AI assistant your conversation goal before starting the call.');
       return;
     }
     setError(null);
+    const parsedBudget = maxBudget.trim() !== '' ? Number(maxBudget.trim()) : undefined;
+    const constraints: Record<string, unknown> = {};
+    if (preferredDay.trim()) constraints.preferredDay = preferredDay.trim();
+    if (availableAfter.trim()) constraints.availableAfter = availableAfter.trim();
+    if (parsedBudget !== undefined && Number.isFinite(parsedBudget) && parsedBudget >= 0) {
+      constraints.maxBudget = parsedBudget;
+      constraints.currency = 'INR';
+    }
+    if (noAdvance) constraints.advancePaymentAllowed = false;
+
     router.push({
       pathname: '/call/live',
       params: {
+        role: 'caller',
         recipientId: params.recipientId ?? '',
         recipientName,
         recipientPhone,
         mode,
         aiInstructions: mode === 'ai_assisted' ? instructions.trim() : '',
+        language,
+        purpose: purpose.trim(),
+        tone: tone.trim(),
+        openingMessage: openingMessage.trim(),
+        additionalContext: additionalContext.trim(),
+        constraintsJson: Object.keys(constraints).length > 0 ? JSON.stringify(constraints) : '',
       },
     });
   };
@@ -142,14 +169,79 @@ export default function PreCallScreen() {
                 error={error}
               />
 
+              <Pressable
+                onPress={() => setShowPrefs((prev) => !prev)}
+                style={styles.prefsToggle}>
+                <Text style={styles.prefsToggleText}>
+                  {showPrefs ? 'Hide preferences' : 'More preferences (optional)'}
+                </Text>
+              </Pressable>
+
+              {showPrefs ? (
+                <Card variant="white" style={styles.prefsCard}>
+                  <Text style={styles.prefLabel}>Language</Text>
+                  <View style={styles.langRow}>
+                    {(
+                      [
+                        { key: 'en-IN', label: 'English' },
+                        { key: 'hi-IN', label: 'Hindi' },
+                        { key: 'hinglish', label: 'Hinglish' },
+                      ] as const
+                    ).map((opt) => (
+                      <Pressable
+                        key={opt.key}
+                        onPress={() => setLanguage(opt.key)}
+                        style={[
+                          styles.langChip,
+                          language === opt.key && styles.langChipActive,
+                        ]}>
+                        <Text
+                          style={[
+                            styles.langChipText,
+                            language === opt.key && styles.langChipTextActive,
+                          ]}>
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <LabelInput label="Call purpose" corner={16} value={purpose} onChangeText={setPurpose} />
+                  <LabelInput label="Preferred day" corner={16} value={preferredDay} onChangeText={setPreferredDay} />
+                  <LabelInput label="Available after (HH:MM)" corner={16} value={availableAfter} onChangeText={setAvailableAfter} />
+                  <LabelInput label="Max budget (INR)" corner={16} value={maxBudget} onChangeText={setMaxBudget} keyboardType="numeric" />
+                  <Pressable
+                    onPress={() => setNoAdvance((prev) => !prev)}
+                    style={[styles.langChip, noAdvance && styles.langChipActive]}>
+                    <Text style={[styles.langChipText, noAdvance && styles.langChipTextActive]}>
+                      {noAdvance ? 'No advance payment: ON' : 'No advance payment: OFF'}
+                    </Text>
+                  </Pressable>
+                  <LabelInput label="Conversation tone" corner={16} value={tone} onChangeText={setTone} />
+                  <LabelInput
+                    label="Opening message draft (never auto-spoken)"
+                    corner={16}
+                    value={openingMessage}
+                    onChangeText={setOpeningMessage}
+                  />
+                  <LabelInput
+                    label="Additional context"
+                    corner={16}
+                    value={additionalContext}
+                    onChangeText={setAdditionalContext}
+                  />
+                </Card>
+              ) : null}
+
               <Card variant="stone" style={styles.disclosureCard}>
                 <View style={styles.disclosureHeader}>
                   <ShieldCheck size={16} color={Colors.olive} />
                   <Text style={styles.disclosureTitle}>
-                    Automatic opening disclosure
+                    Human-controlled speech & disclosure
                   </Text>
                 </View>
-                <Text style={styles.disclosureText}>&ldquo;{disclosure}&rdquo;</Text>
+                <Text style={styles.disclosureText}>
+                  Nothing is spoken automatically—you approve every reply before it plays. &ldquo;{disclosure}&rdquo;
+                </Text>
               </Card>
             </View>
           ) : null}
@@ -274,5 +366,48 @@ const styles = StyleSheet.create({
   footer: {
     marginTop: 'auto',
     paddingTop: Spacing.md,
+  },
+  prefsToggle: {
+    alignSelf: 'flex-start',
+    paddingVertical: Spacing.xs,
+  },
+  prefsToggleText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.oliveDark,
+  },
+  prefsCard: {
+    gap: Spacing.sm,
+  },
+  prefLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.charcoalLight,
+  },
+  langRow: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    flexWrap: 'wrap',
+  },
+  langChip: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    borderColor: Colors.sageGreyLight,
+    backgroundColor: Colors.offWhite,
+    alignSelf: 'flex-start',
+  },
+  langChipActive: {
+    borderColor: Colors.olive,
+    backgroundColor: Colors.oliveSoft,
+  },
+  langChipText: {
+    fontSize: 12,
+    color: Colors.charcoalLight,
+    fontWeight: '500',
+  },
+  langChipTextActive: {
+    color: Colors.oliveDark,
   },
 });

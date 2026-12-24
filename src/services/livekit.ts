@@ -1,14 +1,34 @@
-import type { CallMode, LiveConnectionState } from '@/types';
+import { Platform } from 'react-native';
+
+import type { CallMode, CallTokenRequest, LiveConnectionState } from '@/types';
 import { callService, isBackendConfigured } from './api';
+import {
+  type AgentPrivateEvent,
+  type AgentRpcResponse,
+  buildCustomReplyPayload,
+  buildEndCallPayload,
+  buildSelectedReplyPayload,
+  createRequestId,
+  parsePrivateAgentEvent,
+  parsePublicStatusEvent,
+  PRIVATE_EVENTS_TOPIC,
+  PUBLIC_STATUS_TOPIC,
+  RPC_CUSTOM_REPLY,
+  RPC_END_CALL,
+  RPC_SELECTED_REPLY,
+  RPC_UPDATE_CALL_CONFIG,
+  type SpeakingStatusEvent,
+} from './converselyEvents';
 
 /**
  * LiveKit integration adapter.
  *
- * This module defines the clean contract between the calling UI and the
- * real-time voice transport layer (`@livekit/react-native`).
- *
- * No simulated or fake connections are performed here: when no backend
- * token endpoint is configured, `prepareRoom` returns `unconfigured`.
+ * Uses dynamic import of `livekit-client` so:
+ * - Expo Web connects directly via WebRTC once `livekit-client` is installed.
+ * - Native Android/iOS connects via an Expo development build once
+ *   `@livekit/react-native` (+ `registerGlobals()` in entry) is installed.
+ * - Standard Expo Go degrades cleanly with an explicit status message
+ *   instead of crashing at import time.
  */
 
 export interface LiveCallRoomSession {
@@ -17,40 +37,71 @@ export interface LiveCallRoomSession {
   livekitUrl: string;
   token: string;
   mode: CallMode;
+  role: 'caller' | 'recipient';
+  participantIdentity?: string;
 }
 
 export interface LiveCallCallbacks {
   onStateChange: (state: LiveConnectionState, message?: string) => void;
+  onPrivateEvent?: (event: AgentPrivateEvent) => void;
+  onSpeakingStatus?: (status: SpeakingStatusEvent) => void;
+  onAgentJoined?: (agentIdentity: string) => void;
+}
+
+interface ActiveRoomHandle {
+  room: any;
+  audioElements: HTMLAudioElement[];
+  agentIdentity: string | null;
+}
+
+let activeHandle: ActiveRoomHandle | null = null;
+const pendingRequestIds = new Map<string, string>();
+
+function decodeUtf8(payload: Uint8Array): string {
+  if (typeof TextDecoder !== 'undefined') {
+    return new TextDecoder().decode(payload);
+  }
+  let out = '';
+  for (let i = 0; i < payload.length; i += 1) {
+    out += String.fromCharCode(payload[i]);
+  }
+  return out;
+}
+
+function isAgentIdentity(identity: string, localIdentity?: string): boolean {
+  if (!identity || identity === localIdentity) return false;
+  return !identity.startsWith('assisted:') && !identity.startsWith('regular:') && !identity.startsWith('user:');
+}
+
+export function getOrCreateRetryRequestId(actionKey: string): string {
+  const existing = pendingRequestIds.get(actionKey);
+  if (existing) return existing;
+  const fresh = createRequestId();
+  pendingRequestIds.set(actionKey, fresh);
+  return fresh;
+}
+
+export function clearRetryRequestId(actionKey: string): void {
+  pendingRequestIds.delete(actionKey);
 }
 
 export const liveKitAdapter = {
   async prepareRoom(
-    params: {
-      recipientId: string;
-      mode: CallMode;
-      aiInstructions?: string;
-      accessToken?: string | null;
-    },
+    params: CallTokenRequest & { accessToken?: string | null },
     callbacks: LiveCallCallbacks,
   ): Promise<LiveCallRoomSession | null> {
     if (!isBackendConfigured()) {
       callbacks.onStateChange(
         'unconfigured',
-        'Real-time voice calling requires a configured backend and LiveKit server.',
+        'Real-time voice calling requires a configured backend (EXPO_PUBLIC_API_URL).',
       );
       return null;
     }
 
     callbacks.onStateChange('requesting_token', 'Requesting secure call room…');
 
-    const result = await callService.createCallToken(
-      {
-        recipientId: params.recipientId,
-        mode: params.mode,
-        aiInstructions: params.aiInstructions,
-      },
-      params.accessToken,
-    );
+    const { accessToken, ...payload } = params;
+    const result = await callService.createCallToken(payload, accessToken);
 
     if (!result.ok) {
       callbacks.onStateChange('failed', result.error.message);
@@ -65,10 +116,235 @@ export const liveKitAdapter = {
       livekitUrl: result.data.livekitUrl,
       token: result.data.token,
       mode: params.mode,
+      role: 'caller',
+      participantIdentity: result.data.participantIdentity,
     };
   },
 
+  async acceptRoom(
+    callId: string,
+    accessToken: string | null | undefined,
+    callbacks: LiveCallCallbacks,
+  ): Promise<LiveCallRoomSession | null> {
+    if (!isBackendConfigured()) {
+      callbacks.onStateChange('unconfigured', 'Backend is not configured.');
+      return null;
+    }
+    callbacks.onStateChange('requesting_token', 'Joining incoming call…');
+    const result = await callService.acceptCall(callId, accessToken);
+    if (!result.ok) {
+      callbacks.onStateChange('failed', result.error.message);
+      return null;
+    }
+    callbacks.onStateChange('connecting', 'Connecting via LiveKit…');
+    return {
+      callId: result.data.callId,
+      roomName: result.data.roomName,
+      livekitUrl: result.data.livekitUrl,
+      token: result.data.token,
+      mode: result.data.mode,
+      role: 'recipient',
+      participantIdentity: result.data.participantIdentity,
+    };
+  },
+
+  async connectSession(
+    session: LiveCallRoomSession,
+    callbacks: LiveCallCallbacks,
+  ): Promise<boolean> {
+    let lkModule: any;
+    try {
+      // Dynamic import keeps Expo Go usable when native WebRTC modules are not built yet
+      lkModule = await import('livekit-client');
+    } catch {
+      callbacks.onStateChange(
+        'unconfigured',
+        Platform.OS === 'web'
+          ? 'Install `livekit-client` to enable live browser WebRTC audio.'
+          : 'Native calls require an Expo dev build with `@livekit/react-native`.',
+      );
+      return false;
+    }
+
+    const { Room, RoomEvent, Track } = lkModule;
+    const room = new Room({
+      adaptiveStream: true,
+      dynacast: true,
+    });
+    const audioElements: HTMLAudioElement[] = [];
+    const handle: ActiveRoomHandle = { room, audioElements, agentIdentity: null };
+    activeHandle = handle;
+
+    const checkForAgent = (participant: any) => {
+      const id = String(participant?.identity ?? '');
+      if (isAgentIdentity(id, session.participantIdentity)) {
+        handle.agentIdentity = id;
+        callbacks.onAgentJoined?.(id);
+      }
+    };
+
+    room.on(RoomEvent.ParticipantConnected, checkForAgent);
+    room.on(RoomEvent.Reconnecting, () =>
+      callbacks.onStateChange('reconnecting', 'Connection unstable — reconnecting…'),
+    );
+    room.on(RoomEvent.Reconnected, () =>
+      callbacks.onStateChange('connected', 'Reconnected'),
+    );
+    room.on(RoomEvent.Disconnected, () =>
+      callbacks.onStateChange('disconnected', 'Call ended.'),
+    );
+
+    room.on(
+      RoomEvent.TrackSubscribed,
+      (track: any) => {
+        if (track?.kind === Track.Kind.Audio && Platform.OS === 'web' && typeof document !== 'undefined') {
+          const el = track.attach() as HTMLAudioElement;
+          el.autoplay = true;
+          el.style.display = 'none';
+          document.body.appendChild(el);
+          audioElements.push(el);
+        }
+      },
+    );
+
+    room.on(
+      RoomEvent.DataReceived,
+      (payload: Uint8Array, _participant: any, _kind: any, topic?: string) => {
+        const text = decodeUtf8(payload);
+        if (topic === PRIVATE_EVENTS_TOPIC && session.role === 'caller') {
+          const evt = parsePrivateAgentEvent(text);
+          if (evt) callbacks.onPrivateEvent?.(evt);
+        } else if (topic === PUBLIC_STATUS_TOPIC) {
+          const status = parsePublicStatusEvent(text);
+          if (status) callbacks.onSpeakingStatus?.(status);
+        }
+      },
+    );
+
+    try {
+      await room.connect(session.livekitUrl, session.token);
+
+      // Assisted user (caller in ai_assisted mode) keeps mic OFF by default.
+      // Regular user enables mic with echo cancellation / noise suppression / auto gain.
+      const assistedUser = session.mode === 'ai_assisted' && session.role === 'caller';
+      if (!assistedUser) {
+        await room.localParticipant.setMicrophoneEnabled(true, {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        });
+      }
+
+      room.remoteParticipants?.forEach((p: any) => checkForAgent(p));
+      callbacks.onStateChange(
+        'connected',
+        assistedUser ? 'Connected — your mic is off by default' : 'Connected',
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to connect to LiveKit room.';
+      callbacks.onStateChange('failed', msg);
+      await liveKitAdapter.disconnect();
+      return false;
+    }
+  },
+
+  async setMicrophoneEnabled(enabled: boolean): Promise<void> {
+    if (!activeHandle?.room?.localParticipant) return;
+    await activeHandle.room.localParticipant.setMicrophoneEnabled(enabled, {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    });
+  },
+
+  async _performAgentRpc(method: string, payload: string, timeoutMs = 15000): Promise<AgentRpcResponse> {
+    if (!activeHandle?.room?.localParticipant || !activeHandle.agentIdentity) {
+      return { ok: false, status: 'error', reason: 'AI assistant is not connected yet.' };
+    }
+    try {
+      const raw = (await activeHandle.room.localParticipant.performRpc({
+        destinationIdentity: activeHandle.agentIdentity,
+        method,
+        payload,
+        responseTimeout: timeoutMs,
+      })) as string;
+      return JSON.parse(raw) as AgentRpcResponse;
+    } catch (err) {
+      return {
+        ok: false,
+        status: 'error',
+        reason: err instanceof Error ? err.message : 'RPC request failed.',
+      };
+    }
+  },
+
+  async sendSelectedReply(
+    turnId: string,
+    replyId: string,
+    retryKey?: string,
+  ): Promise<AgentRpcResponse> {
+    const key = retryKey ?? `sel:${turnId}:${replyId}`;
+    const requestId = getOrCreateRetryRequestId(key);
+    const res = await liveKitAdapter._performAgentRpc(
+      RPC_SELECTED_REPLY,
+      buildSelectedReplyPayload(turnId, replyId, requestId),
+    );
+    if (res.ok || res.status === 'duplicate' || res.status === 'stale' || res.status === 'rejected') {
+      clearRetryRequestId(key);
+    }
+    return res;
+  },
+
+  async sendCustomReply(text: string, retryKey?: string): Promise<AgentRpcResponse> {
+    const key = retryKey ?? `custom:${text.trim()}`;
+    const requestId = getOrCreateRetryRequestId(key);
+    const res = await liveKitAdapter._performAgentRpc(
+      RPC_CUSTOM_REPLY,
+      buildCustomReplyPayload(text, requestId),
+    );
+    if (res.ok || res.status === 'duplicate' || res.status === 'rejected') {
+      clearRetryRequestId(key);
+    }
+    return res;
+  },
+
+  async sendUpdateCallConfig(config: {
+    goalText?: string;
+    language?: string;
+    constraints?: Record<string, unknown>;
+  }): Promise<AgentRpcResponse> {
+    const payload = JSON.stringify({
+      request_id: createRequestId(),
+      goal_text: config.goalText,
+      language: config.language,
+      constraints: config.constraints,
+    });
+    return liveKitAdapter._performAgentRpc(RPC_UPDATE_CALL_CONFIG, payload, 10000);
+  },
+
+  async sendEndCall(): Promise<AgentRpcResponse> {
+    return liveKitAdapter._performAgentRpc(RPC_END_CALL, buildEndCallPayload(), 8000);
+  },
+
   async disconnect(callbacks?: LiveCallCallbacks): Promise<void> {
+    const handle = activeHandle;
+    activeHandle = null;
+    pendingRequestIds.clear();
+    if (handle) {
+      for (const el of handle.audioElements) {
+        try {
+          el.remove();
+        } catch {
+          // ignore DOM cleanup errors
+        }
+      }
+      try {
+        await handle.room?.disconnect?.();
+      } catch {
+        // ignore disconnect errors
+      }
+    }
     callbacks?.onStateChange('disconnected', 'Call ended.');
   },
 };

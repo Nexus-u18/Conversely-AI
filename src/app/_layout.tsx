@@ -5,6 +5,7 @@ import React, { useEffect } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { IncomingCallBanner } from '@/components/IncomingCallBanner';
 import { Colors } from '@/constants/colors';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 
@@ -55,6 +56,7 @@ export default function RootLayout() {
         <AuthProvider>
           <StatusBar style="dark" />
           <RootNavigator />
+          <IncomingCallBanner />
         </AuthProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
