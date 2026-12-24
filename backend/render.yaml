@@ -1,0 +1,36 @@
+# Render deployment blueprint for Conversely API (FastAPI)
+# NOTE: Render's FREE web service uses an EPHEMERAL filesystem — SQLite data
+# will reset on idle spin-down or redeploy. For persistent storage on Render,
+# attach a paid disk OR switch to an external managed Postgres/Turso DB.
+services:
+  - type: web
+    name: conversely-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_SECRET
+        generateValue: true
+      - key: AGENT_SHARED_SECRET
+        generateValue: true
+      - key: LIVEKIT_AGENT_NAME
+        value: conversely-agent
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_FROM_NUMBER
+        sync: false
+      - key: TWILIO_VERIFY_SERVICE_SID
+        sync: false
