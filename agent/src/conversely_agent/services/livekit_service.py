@@ -28,6 +28,7 @@ from conversely_agent.communication.schemas import (
     RPC_END_CALL,
     RPC_SELECTED_REPLY,
     RPC_UPDATE_CALL_CONFIG,
+    AgentActivityEvent,
     AgentErrorEvent,
     AgentReadyEvent,
     CallDispatchMetadata,
@@ -249,9 +250,35 @@ class ConverselyCallSession:
                 )
                 asyncio.create_task(self._finish_call())
 
+        @self._room.on("participant_connected")
+        def on_participant_connected(participant: rtc.RemoteParticipant) -> None:
+            self._maybe_subscribe_participant(participant)
+
+        @self._room.on("reconnecting")
+        def on_reconnecting() -> None:
+            logger.warning("LiveKit room reconnecting (call_id=%s)", self._meta.call_id)
+            asyncio.create_task(
+                self._safe_send_activity("Connection unstable — reconnecting...")
+            )
+
+        @self._room.on("reconnected")
+        def on_reconnected() -> None:
+            logger.info("LiveKit room reconnected (call_id=%s)", self._meta.call_id)
+            for participant in self._room.remote_participants.values():
+                self._maybe_subscribe_participant(participant)
+            asyncio.create_task(
+                self._safe_send_activity("Reconnected — assistive call active")
+            )
+
         @self._room.on("disconnected")
         def on_room_disconnected(_: Any = None) -> None:
             self._shutdown_event.set()
+
+    async def _safe_send_activity(self, status: str) -> None:
+        with contextlib.suppress(Exception):
+            await self._emitter.send_private(
+                AgentActivityEvent(call_id=self._meta.call_id, status=status)
+            )
 
     def _maybe_subscribe_participant(self, participant: rtc.RemoteParticipant) -> None:
         if participant.identity != self._meta.regular_user_identity:

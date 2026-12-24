@@ -179,15 +179,22 @@ async def test_rpc_auth_dedup_staleness_and_tts_failure() -> None:
     assert r_err["status"] == "error"
     assert any(m["payload"].get("code") == "tts_failed" for m in pub.messages)
 
-    # 6. Update config and end call
+    # 6. Update config (goal + language) and end call
     r_cfg = json.loads(
         await handler.handle_update_call_config(
             "assisted:u1",
-            json.dumps({"request_id": "req_0006", "language": "hi-IN"}),
+            json.dumps({
+                "request_id": "req_0006",
+                "language": "hi-IN",
+                "goal_text": "Book dentist on Friday after 5 PM, max ₹900, no advance",
+            }),
         )
     )
     assert r_cfg["ok"] is True
     assert engine.memory.language == "hi-IN"
+    assert engine.memory.constraints.preferred_day == "Friday"
+    assert engine.memory.constraints.max_budget == 900.0
+    assert any(m["payload"].get("type") == "goal_progress" for m in pub.messages)
 
     r_end = json.loads(
         await handler.handle_end_call("assisted:u1", json.dumps({"request_id": "req_0007"}))
