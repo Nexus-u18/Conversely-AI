@@ -1,7 +1,11 @@
 import type {
+  AcceptCallResponse,
   ApiResult,
   AuthSession,
   CallRecord,
+  CallSummaryRecord,
+  CallTokenRequest,
+  CallTokenResponse,
   NotificationPreferences,
   PrivacySettings,
   UserProfile,
@@ -151,13 +155,72 @@ export const callService = {
     return request<CallRecord[]>('/calls', {}, accessToken);
   },
 
+  async getIncoming(accessToken?: string | null): Promise<ApiResult<CallRecord[]>> {
+    return request<CallRecord[]>('/calls/incoming', {}, accessToken);
+  },
+
   async createCallToken(
-    payload: { recipientId: string; mode: 'direct' | 'ai_assisted'; aiInstructions?: string },
+    payload: CallTokenRequest,
     accessToken?: string | null,
-  ): Promise<ApiResult<{ callId: string; roomName: string; livekitUrl: string; token: string }>> {
-    return request(
+  ): Promise<ApiResult<CallTokenResponse>> {
+    return request<CallTokenResponse>(
       '/calls/token',
       { method: 'POST', body: JSON.stringify(payload) },
+      accessToken,
+    );
+  },
+
+  async acceptCall(
+    callId: string,
+    accessToken?: string | null,
+  ): Promise<ApiResult<AcceptCallResponse>> {
+    return request<AcceptCallResponse>(
+      `/calls/${encodeURIComponent(callId)}/accept`,
+      { method: 'POST' },
+      accessToken,
+    );
+  },
+
+  async rejectCall(
+    callId: string,
+    accessToken?: string | null,
+  ): Promise<ApiResult<{ ok: boolean; callId: string; status: string }>> {
+    return request(
+      `/calls/${encodeURIComponent(callId)}/reject`,
+      { method: 'POST' },
+      accessToken,
+    );
+  },
+
+  async cancelCall(
+    callId: string,
+    accessToken?: string | null,
+  ): Promise<ApiResult<{ ok: boolean; callId: string; status: string }>> {
+    return request(
+      `/calls/${encodeURIComponent(callId)}/cancel`,
+      { method: 'POST' },
+      accessToken,
+    );
+  },
+
+  async endCall(
+    callId: string,
+    accessToken?: string | null,
+  ): Promise<ApiResult<{ ok: boolean; callId: string; status: string; durationSeconds?: number | null }>> {
+    return request(
+      `/calls/${encodeURIComponent(callId)}/end`,
+      { method: 'POST' },
+      accessToken,
+    );
+  },
+
+  async getSummary(
+    callId: string,
+    accessToken?: string | null,
+  ): Promise<ApiResult<CallSummaryRecord>> {
+    return request<CallSummaryRecord>(
+      `/calls/${encodeURIComponent(callId)}/summary`,
+      {},
       accessToken,
     );
   },

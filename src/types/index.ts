@@ -106,3 +106,72 @@ export interface AuthSession {
   accessToken: string;
   user: UserProfile;
 }
+
+// ---------------------------------------------------------------------------
+// Extended pre-call configuration & Conversely AI agent integration types
+// ---------------------------------------------------------------------------
+
+export interface PreCallConstraints {
+  preferredDay?: string | null;
+  alternativeDays?: string[];
+  availableAfter?: string | null;
+  availableBefore?: string | null;
+  maxBudget?: number | null;
+  currency?: string;
+  advancePaymentAllowed?: boolean | null;
+  blockedSlots?: string[];
+  customRules?: string[];
+  privateNotes?: string[];
+}
+
+export interface CallTokenRequest {
+  recipientId: string;
+  mode: CallMode;
+  aiInstructions?: string;
+  goalText?: string;
+  purpose?: string;
+  language?: string;
+  tone?: string;
+  openingMessage?: string;
+  additionalContext?: string;
+  constraints?: PreCallConstraints;
+  dispatchImmediately?: boolean;
+}
+
+export interface CallTokenResponse {
+  callId: string;
+  roomName: string;
+  livekitUrl: string;
+  token: string;
+  participantIdentity?: string;
+  agentName?: string | null;
+  agentDispatched?: boolean;
+  agentDispatchId?: string | null;
+  status?: string;
+}
+
+export interface AcceptCallResponse {
+  callId: string;
+  roomName: string;
+  livekitUrl: string;
+  token: string;
+  participantIdentity: string;
+  mode: CallMode;
+  status: string;
+  agentDispatched: boolean;
+  agentDispatchId?: string | null;
+  assistedDisclosure?: string | null;
+}
+
+export interface CallSummaryRecord {
+  callId: string;
+  goal: string;
+  goalStatus: 'completed' | 'partially_completed' | 'incomplete' | 'unresolved';
+  confirmedDetails: Record<string, unknown>;
+  tentativeOffers: Record<string, unknown>[];
+  rejectedOffers: Record<string, unknown>[];
+  disputedItems: Record<string, unknown>[];
+  unresolvedItems: string[];
+  nextSteps: string[];
+  receivedAt: string;
+}
