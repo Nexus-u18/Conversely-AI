@@ -24,19 +24,33 @@ import { Colors, Spacing, Typography } from '@/constants/colors';
 import { useAuth } from '@/contexts/AuthContext';
 
 export default function PhoneRegistrationScreen() {
-  const { isLoading, keepSignedIn, setKeepSignedIn } = useAuth();
+  const { isLoading, keepSignedIn, setKeepSignedIn, requestOtp } = useAuth();
   const [country, setCountry] = useState<CountryCodeOption>(COUNTRY_CODES[0]);
   const [phone, setPhone] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const handleContinue = async () => {
-    const digits = phone.replace(/\D/g, '');
+    const raw = phone.trim();
+    const digits = raw.replace(/\D/g, '');
     if (digits.length < 7) {
       setError('Enter a valid mobile number.');
       return;
     }
 
+    // Avoid duplicating country code if user pasted a full E.164 number (e.g. +919523989528)
+    const countryDigits = country.code.replace(/\D/g, '');
+    const fullPhone = raw.startsWith('+')
+      ? `+${digits}`
+      : digits.length > 10 && digits.startsWith(countryDigits)
+        ? `+${digits}`
+        : `${country.code}${digits}`;
+
     setError(null);
+    const result = await requestOtp(fullPhone);
+    if (!result.ok) {
+      setError(result.error.message);
+      return;
+    }
     router.push('/(auth)/otp');
   };
 

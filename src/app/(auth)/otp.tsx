@@ -16,7 +16,6 @@ import { useAuth } from '@/contexts/AuthContext';
 import { playSound } from '@/utils/sounds';
 
 const OTP_LENGTH = 6;
-const DEMO_OTP = '123456';
 
 export default function OtpVerificationScreen() {
   const { pendingPhone, verifyOtp, requestOtp, isLoading } = useAuth();
@@ -42,17 +41,6 @@ export default function OtpVerificationScreen() {
     setError(null);
     setInfo(null);
     setPhase('check');
-
-    if (trimmed === DEMO_OTP) {
-      timerRef.current = setTimeout(() => {
-        setPhase('ok');
-        playSound('success');
-        timerRef.current = setTimeout(() => {
-          router.replace('/(auth)/setup-profile' as any);
-        }, 650);
-      }, 420);
-      return;
-    }
 
     const result = await verifyOtp(trimmed);
 
@@ -123,7 +111,6 @@ export default function OtpVerificationScreen() {
             />
             {error ? <Text style={styles.errorText}>{error}</Text> : null}
             {info ? <Text style={styles.infoText}>{info}</Text> : null}
-            <Text style={styles.demoHint}>Demo OTP: {DEMO_OTP}</Text>
           </View>
 
           <View style={styles.footer}>
