@@ -268,6 +268,10 @@ class RPCHandler:
             goal_text=req.goal_text,
             constraints=req.constraints,
             language=req.language,
+            purpose=req.purpose,
+            tone=req.tone,
+            opening_message=req.opening_message,
+            additional_context=req.additional_context,
         )
         await self._emitter.send_private(goal_event)
         return RpcResponse(ok=True, status="accepted", request_id=req.request_id).model_dump_json()

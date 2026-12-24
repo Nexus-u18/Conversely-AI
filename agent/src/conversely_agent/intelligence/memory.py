@@ -150,6 +150,25 @@ class ConversationMemory:
                     "reason": "Caller reported unavailable / fully booked",
                 }
             )
+            # Reopen confirmed day if caller now says that confirmed day is unavailable
+            confirmed_day = self.confirmed_details.get("day")
+            if confirmed_day and str(confirmed_day).lower() == str(unavail_day).lower():
+                self.fields["day"] = FieldState(
+                    value=confirmed_day,
+                    status="disputed",
+                    previous_confirmed_value=confirmed_day,
+                    detail=f"Caller later stated {unavail_day} is unavailable.",
+                )
+                self.disputed_items.append(
+                    {
+                        "turn_id": turn_id,
+                        "field": "day",
+                        "previous_confirmed": confirmed_day,
+                        "new_value": f"{unavail_day} unavailable",
+                        "status": "disputed",
+                    }
+                )
+                self.confirmed_details.pop("day", None)
 
         if facts.get("advance_payment_required") is False:
             self.fields.pop("advance_amount", None)
@@ -160,6 +179,9 @@ class ConversationMemory:
             if key not in facts or facts[key] is None:
                 continue
             val = facts[key]
+            # Do not treat an unavailable day as a proposed/confirmed alternative day
+            if key == "day" and facts.get("slot_unavailable") and unavail_day and str(val).lower() == str(unavail_day).lower():
+                continue
             existing = self.fields.get(key)
 
             # Never silently overwrite a confirmed value when a contradiction occurs
@@ -222,6 +244,29 @@ class ConversationMemory:
             lines.append(f"[{t.turn_id}] {role}: {t.text}")
         return "\n".join(lines)
 
+    def reevaluate_constraints(self, conflicts: list[ConflictInfo]) -> None:
+        """Re-evaluate existing tracked fields after user updates constraints mid-call."""
+        self.active_conflicts = list(conflicts)
+        conflict_fields = {
+            c.field for c in conflicts if c.kind != "contradiction" and c.field
+        }
+        for key, st in list(self.fields.items()):
+            if st.status in ("confirmed", "disputed"):
+                continue
+            has_conflict = key in conflict_fields or (
+                key == "advance_payment_required" and "advance_payment" in conflict_fields
+            )
+            if has_conflict:
+                st.status = "conflict"
+                st.detail = "Violates updated user constraint"
+            elif st.status == "conflict":
+                # Constraint was relaxed by the user — clear stale conflict immediately!
+                if key == "price" and self.constraints.max_budget is not None and isinstance(st.value, (int, float)) and st.value <= self.constraints.max_budget:
+                    st.status = "satisfied"
+                else:
+                    st.status = "proposed"
+                st.detail = "Cleared after updated preference"
+
     def compact_state_summary(self) -> dict[str, Any]:
         """Minimal JSON snapshot of structured memory for LLM context."""
         summary: dict[str, Any] = {
@@ -232,8 +277,21 @@ class ConversationMemory:
                 k: {"value": v.value, "status": v.status}
                 for k, v in self.fields.items()
             },
-            "disputed_count": len(self.disputed_items),
-            "rejected_days": [r.get("day") for r in self.rejected_offers if r.get("day")],
+            "disputed_items": [
+                {
+                    "field": d.get("field"),
+                    "previous": d.get("previous_confirmed"),
+                    "new": d.get("new_value"),
+                }
+                for d in self.disputed_items[-5:]
+            ],
+            "rejected_offers": [
+                {
+                    "day": r.get("day"),
+                    "time": r.get("time"),
+                }
+                for r in self.rejected_offers[-8:]
+            ],
             "extras": self.extra_details,
         }
         if self.purpose:

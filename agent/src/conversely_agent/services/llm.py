@@ -17,7 +17,7 @@ import re
 import time
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from conversely_agent.config import Settings
 from conversely_agent.usage_tracker import UsageTracker
@@ -46,11 +46,44 @@ class ExtractedOfferPayload(BaseModel):
     reference_id: str | None = None
     service: str | None = None
 
+    @field_validator("price", "advance_amount", mode="before")
+    @classmethod
+    def _coerce_currency_float(cls, value: Any) -> float | None:
+        """Accept currency strings like '₹1,200' or 'Rs. 800' without rejecting the turn."""
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            m = re.search(r"[\d,]+(?:\.\d{1,2})?", value)
+            if not m:
+                return None
+            try:
+                return float(m.group(0).replace(",", ""))
+            except ValueError:
+                return None
+        return None
+
+    @field_validator("caller_confirmed", "slot_unavailable", mode="before")
+    @classmethod
+    def _coerce_bool(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes")
+        return False
+
 
 class ReplyOptionPayload(BaseModel):
     text: str = Field(min_length=1, max_length=220)
     intent: str = Field(default="contextual")
     requires_confirmation: bool = False
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _clean_text(cls, value: Any) -> str:
+        s = " ".join(str(value or "").split()).strip()
+        return s[:220]
 
 
 class TurnAnalysisOutput(BaseModel):
@@ -60,6 +93,21 @@ class TurnAnalysisOutput(BaseModel):
     missing_information: list[str] = Field(default_factory=list)
     suggested_replies: list[ReplyOptionPayload] = Field(default_factory=list, max_length=3)
     activity_note: str | None = None
+
+    @field_validator("suggested_replies", mode="before")
+    @classmethod
+    def _trim_replies(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return []
+        valid_items = []
+        for item in value:
+            if isinstance(item, dict) and str(item.get("text") or "").strip():
+                valid_items.append(item)
+            elif isinstance(item, str) and item.strip():
+                valid_items.append({"text": item.strip(), "intent": "contextual"})
+            if len(valid_items) == 3:
+                break
+        return valid_items
 
 
 class LLMGenerationResult(BaseModel):

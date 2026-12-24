@@ -76,6 +76,12 @@ def normalize_constraints(raw: dict[str, Any] | None) -> dict[str, Any]:
         if cleaned_days:
             out["alternative_days"] = cleaned_days
 
+    unavail_days = raw.get("unavailable_days") if raw.get("unavailable_days") is not None else raw.get("unavailableDays")
+    if isinstance(unavail_days, list):
+        cleaned_unavail = [str(d).strip() for d in unavail_days if str(d).strip()]
+        if cleaned_unavail:
+            out["unavailable_days"] = cleaned_unavail
+
     after = raw.get("available_after") if raw.get("available_after") is not None else raw.get("availableAfter")
     if isinstance(after, str) and after.strip():
         out["available_after"] = normalize_time_value(after)

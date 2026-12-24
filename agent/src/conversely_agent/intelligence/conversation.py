@@ -30,6 +30,7 @@ from conversely_agent.communication.schemas import (
 from conversely_agent.intelligence.constraints import (
     extract_constraints_from_goal_text,
     extract_deterministic_facts,
+    has_tentative_hedging,
 )
 from conversely_agent.intelligence.memory import ConversationMemory
 from conversely_agent.intelligence.phrases import quick_reply_lookup
@@ -79,6 +80,8 @@ def merge_user_constraints(
         base.preferred_day = inferred.preferred_day
     if not base.alternative_days and inferred.alternative_days:
         base.alternative_days = inferred.alternative_days
+    if not base.unavailable_days and inferred.unavailable_days:
+        base.unavailable_days = inferred.unavailable_days
     if base.available_after is None and inferred.available_after:
         base.available_after = inferred.available_after
     if base.available_before is None and inferred.available_before:
@@ -129,16 +132,37 @@ class ConversationEngine:
         goal_text: str | None = None,
         constraints: UserConstraints | None = None,
         language: str | None = None,
+        purpose: str | None = None,
+        tone: str | None = None,
+        opening_message: str | None = None,
+        additional_context: str | None = None,
     ) -> GoalProgressEvent:
         if language:
             self.memory.language = language
         if goal_text is not None:
             self.memory.goal_text = goal_text.strip()
+        if purpose is not None:
+            self.memory.purpose = purpose.strip() or None
+        if tone is not None:
+            self.memory.tone = tone.strip() or None
+        if opening_message is not None:
+            self.memory.opening_message = opening_message.strip() or None
+        if additional_context is not None:
+            self.memory.additional_context = additional_context.strip() or None
         if constraints is not None or goal_text is not None:
             self.memory.constraints = merge_user_constraints(
                 self.memory.goal_text,
                 constraints if constraints is not None else self.memory.constraints,
             )
+            # Immediately re-evaluate tracked fields so relaxed/tightened constraints
+            # take effect without waiting for a new caller utterance.
+            current_facts = {
+                k: st.value
+                for k, st in self.memory.fields.items()
+                if st.value is not None and st.status != "disputed"
+            }
+            updated_conflicts = list(self.toolkit.detect_conflict(current_facts, self.memory).data)
+            self.memory.reevaluate_constraints(updated_conflicts)
         return self.build_goal_event()
 
     def build_goal_event(self) -> GoalProgressEvent:
@@ -277,6 +301,11 @@ class ConversationEngine:
                     elif val:
                         merged_facts[key] = val
 
+                # Deterministic hedging guard: never allow tentative caller language to
+                # become a confirmed booking even if the LLM mistakenly sets caller_confirmed=true.
+                if has_tentative_hedging(clean_text):
+                    merged_facts["caller_confirmed"] = False
+
                 llm_missing = [m for m in result.output.missing_information if m]
 
                 # Re-run deterministic checks in case LLM extracted an additional numeric/day fact
@@ -295,6 +324,8 @@ class ConversationEngine:
                 final_replies = sanitize_and_normalize_replies(
                     raw_options,
                     private_notes=self.memory.constraints.private_notes,
+                    max_budget=self.memory.constraints.max_budget,
+                    caller_text=clean_text,
                     fallback=fallback_replies,
                 )
             except Exception as exc:

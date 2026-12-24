@@ -49,6 +49,10 @@ def utc_now_iso() -> str:
 class UserConstraints(BaseModel):
     preferred_day: str | None = None
     alternative_days: list[str] = Field(default_factory=list)
+    unavailable_days: list[str] = Field(
+        default_factory=list,
+        description="Days the user cannot attend (e.g. ['Monday'])",
+    )
     available_after: str | None = Field(default=None, description="24h HH:MM format, e.g. 16:00")
     available_before: str | None = Field(default=None, description="24h HH:MM format, e.g. 20:00")
     max_budget: float | None = Field(default=None, ge=0)
@@ -228,6 +232,10 @@ class UpdateCallConfigRequest(BaseModel):
     goal_text: str | None = Field(default=None, max_length=1000)
     constraints: UserConstraints | None = None
     language: str | None = Field(default=None, max_length=16)
+    purpose: str | None = Field(default=None, max_length=120)
+    tone: str | None = Field(default=None, max_length=60)
+    opening_message: str | None = Field(default=None, max_length=500)
+    additional_context: str | None = Field(default=None, max_length=1000)
 
 
 class EndCallRequest(BaseModel):

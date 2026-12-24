@@ -29,8 +29,8 @@ _OTP_PATTERNS = (
 )
 
 _PAYMENT_COMMITMENT_PATTERNS = (
-    re.compile(r"\bpay\s+(?:now|today|advance|deposit|online|via upi|₹|rs\.?)\b", re.IGNORECASE),
-    re.compile(r"\btransfer\s+(?:money|amount|₹|rs\.?)\b", re.IGNORECASE),
+    re.compile(r"\bpay\s+(?:now|today|advance|deposit|online|via upi|₹|rs\.?|[\d,]+)\b", re.IGNORECASE),
+    re.compile(r"\btransfer\s+(?:a\s+|an\s+|the\s+)?(?:money|amount|deposit|advance|token|fee|₹|rs\.?|inr)\b", re.IGNORECASE),
     re.compile(r"\bupi\s+id\b|\bgpay\b|\bphonepe\b|\bpaytm\b|\bqr\s+code\b", re.IGNORECASE),
     re.compile(r"\bcard\s+se\s+pay\b|\badvance\s+(?:dena|de\s+do|transfer|payment)\b", re.IGNORECASE),
 )

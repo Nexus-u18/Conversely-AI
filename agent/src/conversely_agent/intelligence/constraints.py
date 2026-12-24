@@ -38,6 +38,12 @@ _WORD_HOURS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
 }
+_HI_WORD_HOURS = {
+    "ek": 1, "do": 2, "teen": 3, "tin": 3, "chaar": 4, "char": 4,
+    "paanch": 5, "panch": 5, "chhe": 6, "chheh": 6, "che": 6,
+    "saat": 7, "sat": 7, "aath": 8, "ath": 8, "nau": 9,
+    "das": 10, "gyarah": 11, "barah": 12,
+}
 _WORD_TIME_RE = re.compile(
     r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
     r"(?:\s+(thirty|fifteen|forty[- ]five))?\s*(a\.?m\.?|p\.?m\.?)\b",
@@ -53,16 +59,43 @@ _TIME_HI_RE = re.compile(
     r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*baje\b",
     re.IGNORECASE,
 )
+_TIME_HI_WORD_RE = re.compile(
+    r"\b(ek|do|teen|tin|chaar|char|paanch|panch|chheh|chhe|che|saat|sat|aath|ath|nau|das|gyarah|barah)\s*baje\b",
+    re.IGNORECASE,
+)
+_CLOSING_TIME_RE = re.compile(
+    r"\b(?:close|closes|closing|band)\s+(?:at|by)\s+"
+    r"((?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*(?:a\.?m\.?|p\.?m\.?)?"
+    r"|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b",
+    re.IGNORECASE,
+)
+_CLOSING_HINT_RE = re.compile(
+    r"\b(evenings?\s+(?:won'?t|aren'?t|not)\s+(?:be\s+)?possible|no\s+evening\s+slots?|after\s+\w+\s+not\s+possible)\b",
+    re.IGNORECASE,
+)
 _MONEY_RE = re.compile(
     r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(?:rupees|rs\.?|inr)\b",
     re.IGNORECASE,
 )
 _ADVANCE_RE = re.compile(
-    r"\b(advance|deposit|booking fee|token amount|prepayment|upfront)\b",
+    r"\b(advance|deposit|booking fee|token amount|prepayment|upfront)\b"
+    r"|\bpay\s+(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s*(?:now|today|first|immediately|upfront)\b"
+    r"|\bpay\s+(?:now|today|upfront)\b",
     re.IGNORECASE,
 )
 _NO_ADVANCE_RE = re.compile(
     r"\b(no advance|without advance|zero advance|don'?t need.*advance|pay at (?:the )?(?:clinic|desk|counter|venue))\b",
+    re.IGNORECASE,
+)
+_TENTATIVE_RE = re.compile(
+    r"\b(might|maybe|possibly|probably|perhaps|tentative(?:ly)?|not sure|let me check|check and confirm|i'?ll check|shayad|dekhna padega|try to)\b",
+    re.IGNORECASE,
+)
+_UNAVAIL_CLAUSE_RE = re.compile(
+    r"\b(fully booked|completely booked|already booked|not booked|is booked|are booked|"
+    r"no slots?|not available|isn'?t available|is not available|aren'?t available|"
+    r"no longer available|not free|won'?t be possible|not possible|unavailable|"
+    r"full hai|booked hai|slot nahi|nahi hai|band hai|closed)\b",
     re.IGNORECASE,
 )
 
@@ -121,7 +154,19 @@ def parse_time_to_24h(value: str | None) -> str | None:
             hour += 12
         return f"{hour:02d}:{minute:02d}"
 
+    mhi_w = _TIME_HI_WORD_RE.search(low)
+    if mhi_w:
+        hour = _HI_WORD_HOURS[mhi_w.group(1).lower()]
+        if any(w in low for w in ("shaam", "evening", "raat", "afternoon", "dopahar")) and hour < 12:
+            hour += 12
+        return f"{hour:02d}:00"
+
     return None
+
+
+def has_tentative_hedging(text: str | None) -> bool:
+    """Return True when caller uses tentative/uncertain phrasing (never mark confirmed)."""
+    return bool(text and _TENTATIVE_RE.search(text))
 
 
 def time_to_minutes(hhmm: str | None) -> int | None:
@@ -164,8 +209,26 @@ def extract_deterministic_facts(text: str) -> dict[str, Any]:
         if len(day_matches) > 1 and _is_clause_unavailable(low, day_matches[0]):
             facts["unavailable_day"] = day_matches[0]
 
+    # Detect explicit closing time (e.g. "We close at four, so evenings won't be possible")
+    m_close = _CLOSING_TIME_RE.search(low)
+    if m_close:
+        raw_close = m_close.group(1).strip().lower()
+        if raw_close in _WORD_HOURS:
+            h = _WORD_HOURS[raw_close]
+            # Business closing hours 1-9 without AM/PM denote PM
+            facts["closing_time"] = f"{h + 12 if 1 <= h <= 9 else h:02d}:00"
+        elif re.match(r"^\d{1,2}$", raw_close):
+            h = int(raw_close)
+            facts["closing_time"] = f"{h + 12 if 1 <= h <= 9 else h:02d}:00"
+        else:
+            ct = parse_time_to_24h(raw_close)
+            if ct:
+                facts["closing_time"] = ct
+    elif _CLOSING_HINT_RE.search(low):
+        facts["evenings_unavailable"] = True
+
     parsed_time = parse_time_to_24h(text)
-    if parsed_time:
+    if parsed_time and "closing_time" not in facts:
         facts["time"] = parsed_time
 
     amounts: list[float] = []
@@ -190,32 +253,38 @@ def extract_deterministic_facts(text: str) -> dict[str, Any]:
         # When caller says "fee is ₹1,200 with ₹200 advance", pick the largest as fee/price.
         facts["price"] = max(amounts)
 
-    # Detect explicit confirmation phrasing — NEVER treat "<day> is booked" (unavailable!) as confirmation
-    _unavail_pat = re.compile(
-        r"\b(fully booked|completely booked|already booked|not booked|is booked|are booked|no slots?|not available|unavailable|nahi hai|band hai)\b",
-        re.IGNORECASE,
-    )
-    if _unavail_pat.search(low):
+    # Detect explicit unavailability wording
+    if _UNAVAIL_CLAUSE_RE.search(low):
         facts["slot_unavailable"] = True
         if "unavailable_day" not in facts and day_matches:
-            facts["unavailable_day"] = day_matches[0]
+            # Find which day specifically sits in an unavailable clause
+            for d in day_matches:
+                if _is_clause_unavailable(low, d):
+                    facts["unavailable_day"] = d
+                    break
 
     # Confirmation only when explicit positive booking/confirmation wording is present
-    if re.search(
-        r"\b(confirmed?|appointment is booked|slot is booked for you|booking is confirmed|locked in|fixed|see you on|all set for)\b",
-        low,
-    ) and not re.search(r"\b(is booked\b(?!\s+for\s+you)|fully booked|completely booked|already booked|not booked)\b", low):
+    # and NO tentative hedging ("might", "maybe", "probably", ...) is used.
+    if (
+        not has_tentative_hedging(low)
+        and re.search(
+            r"\b(confirmed?|appointment is booked|slot is booked for you|booking is confirmed|locked in|fixed|see you on|all set for)\b",
+            low,
+        )
+        and not re.search(
+            r"\b(is booked\b(?!\s+for\s+you)|fully booked|completely booked|already booked|not booked)\b",
+            low,
+        )
+    ):
         facts["caller_confirmed"] = True
 
     return facts
 
 
 def _is_clause_unavailable(low_text: str, day_name: str) -> bool:
-    for clause in re.split(r"[.!?;]", low_text):
-        if day_name.lower() in clause and re.search(
-            r"\b(fully booked|completely booked|already booked|is booked|are booked|no slots?|not available|unavailable|nahi hai|band hai)\b",
-            clause,
-        ):
+    clauses = re.split(r"[.!?;]|\b(?:but|however|lekin|par|magar)\b", low_text)
+    for clause in clauses:
+        if day_name.lower() in clause and _UNAVAIL_CLAUSE_RE.search(clause):
             return True
     return False
 
@@ -224,6 +293,7 @@ def _extract_advance_amount(text: str) -> float | None:
     patterns = (
         re.compile(r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)\s*(?:as\s+)?(?:advance|deposit|booking fee|token amount|upfront)", re.IGNORECASE),
         re.compile(r"(?:advance|deposit|booking fee|token amount|upfront)\s*(?:of|is|:)?\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)", re.IGNORECASE),
+        re.compile(r"\bpay\s+(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:now|today|first|immediately|upfront)\b", re.IGNORECASE),
     )
     for pat in patterns:
         m = pat.search(text)
@@ -354,6 +424,23 @@ def check_time_availability(
                 )
                 break
 
+    # Check explicit unavailable_days constraint (e.g. "Unavailable on Monday")
+    if prop_day and constraints.unavailable_days:
+        blocked = {normalize_day(d) for d in constraints.unavailable_days}
+        blocked.discard(None)
+        if prop_day in blocked:
+            conflicts.append(
+                ConflictInfo(
+                    detected=True,
+                    kind="day_conflict",
+                    field="day",
+                    reason=f"Proposed day ({prop_day}) is marked unavailable in your preferences.",
+                    expected_value=f"not {prop_day}",
+                    proposed_value=prop_day,
+                    severity="warning",
+                )
+            )
+
     # Check day constraint (only warn if preferred_day is set and proposed_day is neither preferred nor alternative)
     if prop_day and constraints.preferred_day:
         allowed_days = {normalize_day(constraints.preferred_day)}
@@ -474,6 +561,41 @@ def evaluate_all_constraints(
             constraints,
         )
     )
+
+    # Indirect closing-time incompatibility (e.g. "We close at four, so evenings won't be possible")
+    after_mins = time_to_minutes(constraints.available_after)
+    closing_mins = time_to_minutes(facts.get("closing_time"))
+    if closing_mins is not None and after_mins is not None and closing_mins <= after_mins:
+        conflicts.append(
+            ConflictInfo(
+                detected=True,
+                kind="scheduling_conflict",
+                field="time",
+                reason=(
+                    f"Caller closes at {format_hhmm_friendly(facts['closing_time'])}, "
+                    f"which conflicts with your preference (after {format_hhmm_friendly(constraints.available_after)})."
+                ),
+                expected_value=f"after {constraints.available_after}",
+                proposed_value=f"closes {facts['closing_time']}",
+                severity="warning",
+            )
+        )
+    elif facts.get("evenings_unavailable") and after_mins is not None and after_mins >= 16 * 60:
+        conflicts.append(
+            ConflictInfo(
+                detected=True,
+                kind="scheduling_conflict",
+                field="time",
+                reason=(
+                    "Caller stated evenings are unavailable, conflicting with your preference "
+                    f"(after {format_hhmm_friendly(constraints.available_after)})."
+                ),
+                expected_value=f"after {constraints.available_after}",
+                proposed_value="no evening slots",
+                severity="warning",
+            )
+        )
+
     return conflicts
 
 
@@ -483,10 +605,24 @@ def extract_constraints_from_goal_text(goal_text: str) -> UserConstraints:
     low = text.lower()
 
     found_days: list[str] = []
-    for match in re.finditer(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", low):
-        d = match.group(1).capitalize()
-        if d not in found_days:
-            found_days.append(d)
+    unavailable_days: list[str] = []
+    for clause in re.split(
+        r"[.!?;]|\b(?:but|however)\b|,(?!\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)",
+        low,
+    ):
+        clause_is_unavail = bool(
+            re.search(
+                r"\b(unavailable|not available|cannot|can'?t|busy|skip|avoid|except|no\s+(?:mon|tue|wed|thu|fri|sat|sun))\b",
+                clause,
+            )
+        )
+        for match in re.finditer(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", clause):
+            d = match.group(1).capitalize()
+            if clause_is_unavail:
+                if d not in unavailable_days:
+                    unavailable_days.append(d)
+            elif d not in found_days:
+                found_days.append(d)
 
     preferred_day = found_days[0] if found_days else None
     alternative_days = found_days[1:] if len(found_days) > 1 else []
@@ -534,6 +670,7 @@ def extract_constraints_from_goal_text(goal_text: str) -> UserConstraints:
     return UserConstraints(
         preferred_day=preferred_day,
         alternative_days=alternative_days,
+        unavailable_days=unavailable_days,
         available_after=available_after,
         available_before=available_before,
         max_budget=max_budget,

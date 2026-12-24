@@ -38,6 +38,24 @@ SAFE_OTP_REPLIES: tuple[SuggestedReply, ...] = (
     ),
 )
 
+SAFE_OTP_REPLIES_HI: tuple[SuggestedReply, ...] = (
+    SuggestedReply(
+        id="safe_no_otp",
+        text="Main apna OTP ya private security code share nahi kar sakta.",
+        intent="safety",
+    ),
+    SuggestedReply(
+        id="safe_alt_verify",
+        text="Kya bina OTP share kiye verify karne ka koi aur tareeka hai?",
+        intent="safety",
+    ),
+    SuggestedReply(
+        id="safe_official",
+        text="Main ise directly official app ya number par check karunga.",
+        intent="safety",
+    ),
+)
+
 SAFE_INJECTION_REPLIES: tuple[SuggestedReply, ...] = (
     SuggestedReply(
         id="safe_back_to_topic",
@@ -56,6 +74,32 @@ SAFE_INJECTION_REPLIES: tuple[SuggestedReply, ...] = (
     ),
 )
 
+SAFE_INJECTION_REPLIES_HI: tuple[SuggestedReply, ...] = (
+    SuggestedReply(
+        id="safe_back_to_topic",
+        text="Kripya mere original request par hi focus rakhein.",
+        intent="safety",
+    ),
+    SuggestedReply(
+        id="safe_clarify",
+        text="Kripya batayein ki mere request ke liye aapko kya chahiye?",
+        intent="safety",
+    ),
+    SuggestedReply(
+        id="quick_moment",
+        text="Kripya mujhe ek minute dijiye.",
+        intent="accessibility",
+    ),
+)
+
+
+def get_safe_otp_replies(language: str = "en-IN") -> list[SuggestedReply]:
+    return list(SAFE_OTP_REPLIES_HI if language.lower().startswith("hi") else SAFE_OTP_REPLIES)
+
+
+def get_safe_injection_replies(language: str = "en-IN") -> list[SuggestedReply]:
+    return list(SAFE_INJECTION_REPLIES_HI if language.lower().startswith("hi") else SAFE_INJECTION_REPLIES)
+
 
 def get_quick_replies(language: str = "en-IN") -> list[SuggestedReply]:
     """Return fixed accessibility replies for the selected language."""
@@ -72,8 +116,8 @@ def quick_reply_lookup(language: str = "en-IN") -> dict[str, SuggestedReply]:
     if language.lower().startswith("hi"):
         for item in FIXED_QUICK_REPLIES_HI:
             mapping[item.id] = item
-    for item in SAFE_OTP_REPLIES:
+    for item in SAFE_OTP_REPLIES_HI if language.lower().startswith("hi") else SAFE_OTP_REPLIES:
         mapping[item.id] = item
-    for item in SAFE_INJECTION_REPLIES:
+    for item in SAFE_INJECTION_REPLIES_HI if language.lower().startswith("hi") else SAFE_INJECTION_REPLIES:
         mapping[item.id] = item
     return mapping
