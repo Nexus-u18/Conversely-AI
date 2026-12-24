@@ -274,6 +274,7 @@ export function LabelInput({
         />
 
         <TextInput
+          accessibilityLabel={label}
           ref={inputRef}
           value={value}
           onChangeText={onChangeText}

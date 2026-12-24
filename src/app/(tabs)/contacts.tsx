@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { Phone, Search, Share2, UserPlus, WifiOff } from 'lucide-react-native';
+import { Phone, Share2, UserPlus, WifiOff } from 'lucide-react-native';
 import React, { useState } from 'react';
 import {
   KeyboardAvoidingView,

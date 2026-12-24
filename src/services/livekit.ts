@@ -45,6 +45,8 @@ export interface LiveCallCallbacks {
   onStateChange: (state: LiveConnectionState, message?: string) => void;
   onPrivateEvent?: (event: AgentPrivateEvent) => void;
   onSpeakingStatus?: (status: SpeakingStatusEvent) => void;
+  onAudioBlocked?: (blocked: boolean) => void;
+  onPeerJoined?: () => void;
   onAgentJoined?: (agentIdentity: string) => void;
 }
 
@@ -66,11 +68,6 @@ function decodeUtf8(payload: Uint8Array): string {
     out += String.fromCharCode(payload[i]);
   }
   return out;
-}
-
-function isAgentIdentity(identity: string, localIdentity?: string): boolean {
-  if (!identity || identity === localIdentity) return false;
-  return !identity.startsWith('assisted:') && !identity.startsWith('regular:') && !identity.startsWith('user:');
 }
 
 export function getOrCreateRetryRequestId(actionKey: string): string {
@@ -166,6 +163,15 @@ export const liveKitAdapter = {
       return false;
     }
 
+    if (Platform.OS !== 'web') {
+      try {
+        const { AudioSession } = await import('@livekit/react-native');
+        await AudioSession.startAudioSession();
+      } catch {
+        callbacks.onStateChange('failed', 'Audio unavailable. Open a LiveKit development build.');
+        return false;
+      }
+    }
     const { Room, RoomEvent, Track } = lkModule;
     const room = new Room({
       adaptiveStream: true,
@@ -177,22 +183,32 @@ export const liveKitAdapter = {
 
     const checkForAgent = (participant: any) => {
       const id = String(participant?.identity ?? '');
-      if (isAgentIdentity(id, session.participantIdentity)) {
+      if (participant.isAgent && id) {
         handle.agentIdentity = id;
         callbacks.onAgentJoined?.(id);
+      } else if (id && id !== session.participantIdentity) {
+        callbacks.onPeerJoined?.();
       }
     };
 
     room.on(RoomEvent.ParticipantConnected, checkForAgent);
+    room.on(RoomEvent.ParticipantDisconnected, (participant: any) => {
+      if (participant.identity === handle.agentIdentity) {
+        handle.agentIdentity = null;
+        callbacks.onStateChange('failed', 'AI assistant disconnected. End this call and retry.');
+      }
+    });
+    room.on(RoomEvent.AudioPlaybackStatusChanged, () => callbacks.onAudioBlocked?.(!room.canPlaybackAudio));
     room.on(RoomEvent.Reconnecting, () =>
       callbacks.onStateChange('reconnecting', 'Connection unstable — reconnecting…'),
     );
     room.on(RoomEvent.Reconnected, () =>
       callbacks.onStateChange('connected', 'Reconnected'),
     );
-    room.on(RoomEvent.Disconnected, () =>
-      callbacks.onStateChange('disconnected', 'Call ended.'),
-    );
+    room.on(RoomEvent.Disconnected, () => {
+      callbacks.onStateChange('disconnected', 'Call ended.');
+      if (activeHandle === handle) void liveKitAdapter.disconnect();
+    });
 
     room.on(
       RoomEvent.TrackSubscribed,
@@ -206,19 +222,31 @@ export const liveKitAdapter = {
           el.style.display = 'none';
           document.body.appendChild(el);
           // Mobile browsers (Android Chrome) may require an explicit play() promise
-          el.play?.().catch(() => {});
+          el.play().catch(() => callbacks.onAudioBlocked?.(true));
           audioElements.push(el);
         }
       },
     );
 
+    room.on(RoomEvent.TrackUnsubscribed, (track: any) => {
+      if (Platform.OS !== 'web' || track?.kind !== Track.Kind.Audio) return;
+      for (const el of track.detach()) {
+        const index = audioElements.indexOf(el);
+        if (index !== -1) audioElements.splice(index, 1);
+        el.remove();
+      }
+    });
+
     room.on(
       RoomEvent.DataReceived,
-      (payload: Uint8Array, _participant: any, _kind: any, topic?: string) => {
+      (payload: Uint8Array, participant: any, _kind: any, topic?: string) => {
+        if (!participant?.isAgent || session.mode !== 'ai_assisted') return;
+        if (!handle.agentIdentity) checkForAgent(participant);
+        if (participant.identity !== handle.agentIdentity) return;
         const text = decodeUtf8(payload);
         if (topic === PRIVATE_EVENTS_TOPIC && session.role === 'caller') {
           const evt = parsePrivateAgentEvent(text);
-          if (evt) callbacks.onPrivateEvent?.(evt);
+          if (evt?.call_id === session.callId) callbacks.onPrivateEvent?.(evt);
         } else if (topic === PUBLIC_STATUS_TOPIC) {
           const status = parsePublicStatusEvent(text);
           if (status) callbacks.onSpeakingStatus?.(status);
@@ -231,7 +259,7 @@ export const liveKitAdapter = {
 
       // Unlock audio playback on mobile browsers (Android Chrome autoplay policy)
       if (Platform.OS === 'web' && typeof room.startAudio === 'function') {
-        await room.startAudio().catch(() => {});
+        await room.startAudio().catch(() => callbacks.onAudioBlocked?.(true));
       }
 
       // Assisted user (caller in ai_assisted mode) keeps mic OFF by default.
@@ -253,14 +281,25 @@ export const liveKitAdapter = {
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to connect to LiveKit room.';
+      if (activeHandle === handle) await liveKitAdapter.disconnect();
       callbacks.onStateChange('failed', msg);
-      await liveKitAdapter.disconnect();
       return false;
     }
   },
 
+  async enablePlayback(speaker: boolean): Promise<void> {
+    if (!activeHandle) throw new Error('Call is not connected.');
+    if (Platform.OS === 'web') {
+      await Promise.all([activeHandle.room.startAudio(), ...activeHandle.audioElements.map(el => el.play())]);
+    } else {
+      const { AudioSession } = await import('@livekit/react-native');
+      const output = Platform.OS === 'ios' ? (speaker ? 'force_speaker' : 'default') : (speaker ? 'speaker' : 'earpiece');
+      await AudioSession.selectAudioOutput(output);
+    }
+  },
+
   async setMicrophoneEnabled(enabled: boolean): Promise<void> {
-    if (!activeHandle?.room?.localParticipant) return;
+    if (!activeHandle?.room?.localParticipant) throw new Error('Call is not connected.');
     await activeHandle.room.localParticipant.setMicrophoneEnabled(enabled, {
       echoCancellation: true,
       noiseSuppression: true,
@@ -300,7 +339,7 @@ export const liveKitAdapter = {
       RPC_SELECTED_REPLY,
       buildSelectedReplyPayload(turnId, replyId, requestId),
     );
-    if (res.ok || res.status === 'duplicate' || res.status === 'stale' || res.status === 'rejected') {
+    if (res.status !== 'error' || res.request_id) {
       clearRetryRequestId(key);
     }
     return res;
@@ -313,7 +352,7 @@ export const liveKitAdapter = {
       RPC_CUSTOM_REPLY,
       buildCustomReplyPayload(text, requestId),
     );
-    if (res.ok || res.status === 'duplicate' || res.status === 'rejected') {
+    if (res.status !== 'error' || res.request_id) {
       clearRetryRequestId(key);
     }
     return res;
@@ -344,6 +383,8 @@ export const liveKitAdapter = {
     if (handle) {
       for (const el of handle.audioElements) {
         try {
+          el.pause();
+          el.srcObject = null;
           el.remove();
         } catch {
           // ignore DOM cleanup errors
@@ -352,7 +393,11 @@ export const liveKitAdapter = {
       try {
         await handle.room?.disconnect?.();
       } catch {
-        // ignore disconnect errors
+        // Room may have already disconnected.
+      }
+      if (Platform.OS !== 'web') {
+        const { AudioSession } = await import('@livekit/react-native');
+        await AudioSession.stopAudioSession().catch(() => {});
       }
     }
     callbacks?.onStateChange('disconnected', 'Call ended.');

@@ -20,10 +20,9 @@ import {
 import { Colors, Spacing, Typography } from '@/constants/colors';
 import { useAuth } from '@/contexts/AuthContext';
 import { playSound } from '@/utils/sounds';
-import { userService } from '@/services/api';
 
 export default function SetupProfileScreen() {
-  const { user, session, updateUser } = useAuth();
+  const { user, updateUser } = useAuth();
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [bio, setBio] = useState(user?.bio ?? '');
   const [avatarUrl, setAvatarUrl] = useState(

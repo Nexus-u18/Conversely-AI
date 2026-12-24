@@ -33,6 +33,8 @@ export interface UserSearchResult {
 export type CallDirection = 'incoming' | 'outgoing';
 
 export type CallStatus =
+  | 'ringing'
+  | 'active'
   | 'completed'
   | 'missed'
   | 'declined'
@@ -114,6 +116,7 @@ export interface AuthSession {
 export interface PreCallConstraints {
   preferredDay?: string | null;
   alternativeDays?: string[];
+  unavailableDays?: string[];
   availableAfter?: string | null;
   availableBefore?: string | null;
   maxBudget?: number | null;

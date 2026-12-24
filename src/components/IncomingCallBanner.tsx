@@ -34,7 +34,6 @@ export function IncomingCallBanner() {
       return;
     }
     if (pathname === '/call/live') {
-      setIncoming(null);
       return;
     }
 
@@ -57,7 +56,7 @@ export function IncomingCallBanner() {
     };
   }, [appActive, isAuthenticated, pathname, session?.accessToken]);
 
-  if (!incoming || pathname === '/call/live') return null;
+  if (!isAuthenticated || !incoming || incoming.recipient.id !== session?.user.id || pathname === '/call/live') return null;
 
   const callerName = incoming.caller.displayName || incoming.caller.phoneNumber;
 

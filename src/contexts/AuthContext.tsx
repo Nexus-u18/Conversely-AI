@@ -31,20 +31,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Strictly dev-only local test session hydration (validates real token against backend;
   // completely disabled in production builds and never bypasses server authentication).
   useEffect(() => {
-    if (!__DEV__ || typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
+    if (!__DEV__ || typeof window === 'undefined' || !window.location) return;
+    const params = new URLSearchParams(window.location.hash.slice(1));
     const devToken = params.get('devToken');
     const devUserId = params.get('devUserId');
     if (!devToken || !devUserId) return;
 
+    window.history.replaceState(window.history.state, '', window.location.pathname);
     let active = true;
     (async () => {
       const res = await userService.getById(devUserId, devToken);
       if (!active || !res.ok) return;
       setSession({ accessToken: devToken, user: res.data });
-      // Strip token from browser address bar immediately after hydration
-      const cleanUrl = window.location.pathname;
-      window.history.replaceState({}, '', cleanUrl);
     })();
     return () => {
       active = false;

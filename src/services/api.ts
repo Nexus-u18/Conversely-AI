@@ -40,7 +40,7 @@ async function request<T>(
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 3000);
+  const timeoutId = setTimeout(() => controller.abort(), path.startsWith('/calls/') && options.method === 'POST' ? 15000 : 5000);
 
   try {
     const headers: Record<string, string> = {
@@ -151,6 +151,10 @@ export const userService = {
 };
 
 export const callService = {
+  async getCall(callId: string, accessToken?: string | null): Promise<ApiResult<CallRecord>> {
+    return request<CallRecord>(`/calls/${encodeURIComponent(callId)}`, {}, accessToken);
+  },
+
   async getHistory(accessToken?: string | null): Promise<ApiResult<CallRecord[]>> {
     return request<CallRecord[]>('/calls', {}, accessToken);
   },

@@ -1,4 +1,4 @@
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Phone, Search, UserPlus, WifiOff } from 'lucide-react-native';
 import React, { useState } from 'react';
 import {
@@ -29,7 +29,8 @@ import type { UserSearchResult } from '@/types';
 
 export default function SearchUsersScreen() {
   const { session } = useAuth();
-  const [phone, setPhone] = useState('');
+  const params = useLocalSearchParams<{ phone?: string }>();
+  const [phone, setPhone] = useState(params.phone ?? '');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<UserSearchResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);

@@ -1,6 +1,6 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, router, useLocalSearchParams } from 'expo-router';
 import { Phone, User, WifiOff } from 'lucide-react-native';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -40,11 +40,11 @@ export default function UserProfileScreen() {
       setErrorMessage(result.error.message);
     }
     setLoading(false);
-  }, [id, session?.accessToken]);
+  }, [id, session]);
 
-  useEffect(() => {
-    loadProfile();
-  }, [loadProfile]);
+  useFocusEffect(useCallback(() => {
+    void loadProfile();
+  }, [loadProfile]));
 
   const openPreCall = (mode: 'direct' | 'ai_assisted') => {
     if (!profile) return;
@@ -128,9 +128,7 @@ export default function UserProfileScreen() {
             <Card variant="stone">
               <Text style={styles.noteTitle}>AI transparency guarantee</Text>
               <Text style={styles.noteText}>
-                If you choose an AI-assisted call, the assistant will clearly
-                state that it is an AI calling on your behalf at the very
-                beginning of the conversation.
+                The recipient sees a transcription and voice disclosure at the beginning of the conversation.
               </Text>
             </Card>
           </>

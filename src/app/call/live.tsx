@@ -11,6 +11,7 @@ import {
 } from 'lucide-react-native';
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,6 +24,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AiIcon, Avatar, Badge, WaveformIndicator } from '@/components/ui';
 import { Colors, Radius, Spacing } from '@/constants/colors';
 import { useAuth } from '@/contexts/AuthContext';
+import { readDraft, clearDraft } from '@/services/callDraft';
 import { callService } from '@/services/api';
 import type {
   AgentPrivateEvent,
@@ -48,13 +50,7 @@ export default function LiveCallScreen() {
     recipientPhone?: string;
     recipientAvatar?: string;
     mode?: CallMode;
-    aiInstructions?: string;
-    language?: string;
-    purpose?: string;
-    tone?: string;
-    openingMessage?: string;
-    additionalContext?: string;
-    constraintsJson?: string;
+    draftId?: string;
   }>();
 
   const { session } = useAuth();
@@ -64,10 +60,16 @@ export default function LiveCallScreen() {
   const recipientName = params.recipientName || 'Recipient';
   const isDemoCall = params.recipientId === 'demo-user';
 
-  const activeCallIdRef = useRef<string | null>(params.callId ?? null);
+  const [draft] = useState(() => readDraft(params.draftId));
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [peerJoined, setPeerJoined] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const summaryRef = useRef<CallSummaryRecord | null>(null);
+  const latestTurn = useRef('');
+  const activeCallIdRef = useRef<string | null>(null);
 
-  const [connectionState, setConnectionState] = useState<LiveConnectionState>('idle');
-  const [statusMessage, setStatusMessage] = useState('Initializing call…');
+  const [connectionState, setConnectionState] = useState<LiveConnectionState>(isDemoCall ? 'requesting_token' : 'idle');
+  const [statusMessage, setStatusMessage] = useState(isDemoCall ? 'Preparing demo call room…' : 'Initializing call…');
   // Assisted user mic starts OFF by default; Regular user speaks normally.
   const [muted, setMuted] = useState(isAssistedUser);
   const [speaker, setSpeaker] = useState(false);
@@ -84,6 +86,8 @@ export default function LiveCallScreen() {
   const [goalStatus, setGoalStatus] = useState<string | null>(null);
   const [activityText, setActivityText] = useState<string | null>(null);
   const [agentError, setAgentError] = useState<string | null>(null);
+  const [budget, setBudget] = useState(() => String(draft?.request.constraints?.maxBudget ?? ''));
+  const [savingBudget, setSavingBudget] = useState(false);
   const [customText, setCustomText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
   const [summary, setSummary] = useState<CallSummaryRecord | null>(null);
@@ -98,29 +102,39 @@ export default function LiveCallScreen() {
         setStatusMessage('AI copilot ready — approve every reply before speaking');
         break;
       case 'transcript':
+        if (Number(event.turn_id.slice(5)) < Number(latestTurn.current.slice(5))) return;
         setTranscript(event.text);
-        if (event.is_final) setCurrentTurnId(event.turn_id);
+        if (event.turn_id !== latestTurn.current) {
+          latestTurn.current = event.turn_id;
+          setCurrentTurnId(event.turn_id);
+          setSuggestions([]);
+          setWarnings([]);
+          setActivityText(null);
+        }
         break;
       case 'suggestions':
-        setCurrentTurnId(event.turn_id);
+        if (latestTurn.current !== event.turn_id) return;
         setSuggestions(event.replies ?? []);
         setAgentError(null);
         break;
       case 'constraint_warning':
+        if (latestTurn.current !== event.turn_id) return;
         setWarnings(event.warnings ?? []);
         break;
       case 'goal_progress':
         setGoalStatus(event.overall_status);
         break;
       case 'agent_activity':
+        if (event.turn_id && latestTurn.current !== event.turn_id) return;
         setActivityText(event.status);
         break;
       case 'agent_error':
+        if (event.turn_id && latestTurn.current !== event.turn_id) return;
         setAgentError(event.message);
         break;
       case 'call_summary': {
         const s = event.summary as Record<string, any>;
-        setSummary({
+        summaryRef.current = {
           callId: event.call_id,
           goal: String(s.goal ?? ''),
           goalStatus: (s.goal_status ?? 'incomplete') as CallSummaryRecord['goalStatus'],
@@ -131,7 +145,8 @@ export default function LiveCallScreen() {
           unresolvedItems: (s.unresolved_items ?? []) as string[],
           nextSteps: (s.next_steps ?? []) as string[],
           receivedAt: new Date().toISOString(),
-        });
+        };
+        setSummary(summaryRef.current);
         break;
       }
       default:
@@ -144,8 +159,6 @@ export default function LiveCallScreen() {
     const timers: ReturnType<typeof setTimeout>[] = [];
 
     if (isDemoCall) {
-      setConnectionState('requesting_token');
-      setStatusMessage('Preparing demo call room…');
       timers.push(
         setTimeout(() => {
           if (!active) return;
@@ -171,10 +184,18 @@ export default function LiveCallScreen() {
     const callbacks = {
       onStateChange: (state: LiveConnectionState, msg?: string) => {
         if (!active) return;
+        if (state === 'disconnected') setAgentReady(false);
+        if (state === 'disconnected' && summaryRef.current) setCallEnded(true);
         setConnectionState(state);
         if (msg) setStatusMessage(msg);
       },
-      onPrivateEvent: handlePrivateEvent,
+      onPrivateEvent: (event: AgentPrivateEvent) => {
+        if (active) handlePrivateEvent(event);
+      },
+      onPeerJoined: () => {
+        if (active) setPeerJoined(true);
+      },
+      onAudioBlocked: setAudioBlocked,
       onSpeakingStatus: (st: SpeakingStatusEvent) => {
         if (!active) return;
         setSpeakingStatus(st.status);
@@ -182,61 +203,92 @@ export default function LiveCallScreen() {
     };
 
     const start = async () => {
-      let parsedConstraints: Record<string, unknown> | undefined;
-      if (params.constraintsJson) {
-        try {
-          parsedConstraints = JSON.parse(params.constraintsJson);
-        } catch {
-          parsedConstraints = undefined;
-        }
+      if (role === 'recipient' && !params.callId) {
+        callbacks.onStateChange('failed', 'Missing incoming call.');
+        return;
       }
-
+      if (role === 'caller' && (!draft || draft.request.mode !== mode || draft.request.recipientId !== params.recipientId)) {
+        callbacks.onStateChange('failed', 'Please prepare the call again.');
+        return;
+      }
       const roomSession =
         role === 'recipient' && params.callId
           ? await liveKitAdapter.acceptRoom(params.callId, session?.accessToken, callbacks)
           : await liveKitAdapter.prepareRoom(
               {
-                recipientId: params.recipientId ?? '',
-                mode,
-                aiInstructions: params.aiInstructions,
-                goalText: params.aiInstructions,
-                language: params.language || 'en-IN',
-                purpose: params.purpose || undefined,
-                tone: params.tone || undefined,
-                openingMessage: params.openingMessage || undefined,
-                additionalContext: params.additionalContext || undefined,
-                constraints: parsedConstraints,
+                ...draft!.request,
                 accessToken: session?.accessToken,
               },
               callbacks,
             );
 
-      if (!active || !roomSession) return;
+      if (!roomSession) {
+        if (role === 'recipient') activeCallIdRef.current = null;
+        return;
+      }
+      if (!active) {
+        await callService.endCall(roomSession.callId, session?.accessToken);
+        return;
+      }
       activeCallIdRef.current = roomSession.callId;
-      await liveKitAdapter.connectSession(roomSession, callbacks);
+      const joined = await liveKitAdapter.connectSession(roomSession, callbacks);
+      if (!joined) {
+        activeCallIdRef.current = null;
+        await callService.endCall(roomSession.callId, session?.accessToken);
+        return;
+      }
+      if (!active) await liveKitAdapter.disconnect();
     };
 
-    start();
+    void Promise.resolve().then(() => active ? start() : undefined);
 
     return () => {
       active = false;
-      liveKitAdapter.disconnect();
+      clearDraft(params.draftId);
+      if (activeCallIdRef.current) void callService.endCall(activeCallIdRef.current, session?.accessToken);
+      void liveKitAdapter.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDemoCall, mode, role, params.callId, params.recipientId, session?.accessToken]);
 
   useEffect(() => {
-    if (connectionState !== 'connected') return;
+    if (connectionState !== 'connected' || (!isDemoCall && !peerJoined)) return;
     const timer = setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, [connectionState]);
+  }, [connectionState, peerJoined, isDemoCall]);
+
+  useEffect(() => {
+    const callId = activeCallIdRef.current;
+    if (!callId || role !== 'caller' || peerJoined || connectionState !== 'connected') return;
+    const started = Date.now();
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      const result = await callService.getCall(callId, session?.accessToken);
+      if (!result.ok || cancelled || activeCallIdRef.current !== callId) return;
+      if (result.data.status === 'ringing' && Date.now() - started > 90000) {
+        const stopped = await callService.cancelCall(callId, session?.accessToken);
+        if (cancelled || !stopped.ok) return;
+      } else if (['ringing', 'active'].includes(result.data.status)) return;
+      clearInterval(timer);
+      await liveKitAdapter.disconnect();
+      setStatusMessage(result.data.status === 'declined' ? 'Call declined.' : 'Call ended or unanswered.');
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [connectionState, peerJoined, role, session]);
 
   const handleToggleMute = async () => {
     const nextMuted = !muted;
-    setMuted(nextMuted);
-    await liveKitAdapter.setMicrophoneEnabled(!nextMuted);
+    try {
+      await liveKitAdapter.setMicrophoneEnabled(!nextMuted);
+      setMuted(nextMuted);
+    } catch {
+      setStatusMessage('Check microphone permission and try again.');
+    }
   };
 
   const handleApproveReply = async (turnId: string, replyId: string) => {
@@ -245,7 +297,7 @@ export default function LiveCallScreen() {
     setAgentError(null);
     const res = await liveKitAdapter.sendSelectedReply(turnId, replyId);
     setSendingReply(false);
-    if (!res.ok && res.status !== 'duplicate') {
+    if (!res.ok) {
       setAgentError(res.reason || 'Could not play reply. Tap again to retry.');
     }
   };
@@ -257,17 +309,50 @@ export default function LiveCallScreen() {
     setAgentError(null);
     const res = await liveKitAdapter.sendCustomReply(text);
     setSendingReply(false);
-    if (res.ok || res.status === 'duplicate') {
-      setCustomText('');
+    if (res.ok) {
+      setCustomText(current => current.trim() === text ? '' : current);
     } else {
       setAgentError(res.reason || 'Could not play custom reply. Tap Send to retry.');
     }
   };
 
+  const updateBudget = async () => {
+    if (!agentReady || savingBudget) return;
+    if (!/^\d+(\.\d{1,2})?$/.test(budget.trim()) || !Number.isFinite(Number(budget))) {
+      setAgentError('Enter a non-negative budget in rupees.');
+      return;
+    }
+    setSavingBudget(true);
+    // Send all explicit constraints for compatibility with the deployed worker.
+    const c = draft?.request.constraints;
+    const result = await liveKitAdapter.sendUpdateCallConfig({ constraints: {
+      preferred_day: c?.preferredDay, alternative_days: c?.alternativeDays,
+      unavailable_days: c?.unavailableDays, available_after: c?.availableAfter,
+      available_before: c?.availableBefore, advance_payment_allowed: c?.advancePaymentAllowed,
+      max_budget: Number(budget),
+    } });
+    setSavingBudget(false);
+    if (!result.ok) {
+      setAgentError(result.reason ?? 'Budget update failed.');
+      return;
+    }
+    setAgentError(null);
+    setSuggestions([]);
+    setWarnings(current => current.filter(w => w.kind !== 'budget_conflict' || Number(w.proposed_value) > Number(budget)));
+    setActivityText('Budget updated. New replies will use this limit.');
+  };
+
   const handleEndCall = async () => {
+    if (ending) return;
+    setEnding(true);
     const callId = activeCallIdRef.current;
-    if (isAssistedUser && agentReady) {
+    activeCallIdRef.current = null;
+    if (isAssistedUser && agentReady && !summaryRef.current) {
       await liveKitAdapter.sendEndCall();
+      // The final data packet can arrive just after the RPC response.
+      for (let i = 0; i < 15 && !summaryRef.current; i++) {
+        await new Promise(resolve => setTimeout(resolve, 80));
+      }
     }
     await liveKitAdapter.disconnect({
       onStateChange: (state, msg) => {
@@ -275,9 +360,14 @@ export default function LiveCallScreen() {
         if (msg) setStatusMessage(msg);
       },
     });
-    let finalSummary = summary;
+    let finalSummary = summaryRef.current;
     if (callId && session?.accessToken && !isDemoCall) {
-      await callService.endCall(callId, session.accessToken);
+      if (role === 'caller' && !peerJoined && !agentReady && connectionState !== 'disconnected') {
+        const cancelled = await callService.cancelCall(callId, session.accessToken);
+        if (!cancelled.ok) await callService.endCall(callId, session.accessToken);
+      } else {
+        await callService.endCall(callId, session.accessToken);
+      }
       if (isAssistedUser && !finalSummary) {
         const fetched = await callService.getSummary(callId, session.accessToken);
         if (fetched.ok) {
@@ -307,7 +397,7 @@ export default function LiveCallScreen() {
 
   const stateLabel =
     connectionState === 'connected'
-      ? formatElapsed(elapsedSeconds)
+      ? peerJoined || isDemoCall ? formatElapsed(elapsedSeconds) : 'Ringing…'
       : connectionState === 'reconnecting'
         ? 'Reconnecting…'
         : connectionState === 'unconfigured'
@@ -387,7 +477,7 @@ export default function LiveCallScreen() {
           )}
         </View>
 
-        <ScrollView contentContainerStyle={styles.center}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.center}>
           <View style={styles.avatarRing}>
             <Avatar
               name={recipientName}
@@ -422,6 +512,7 @@ export default function LiveCallScreen() {
 
           {isAssistedUser ? (
             <View style={styles.copilotSection}>
+              {draft?.privateNotes ? <Text style={styles.metaText}>Private notes · {draft.privateNotes}</Text> : null}
               {goalStatus ? (
                 <Text style={styles.metaText}>Goal status: {goalStatus.replace('_', ' ')}</Text>
               ) : null}
@@ -456,7 +547,8 @@ export default function LiveCallScreen() {
                   {suggestions.map((reply) => (
                     <Pressable
                       key={`${currentTurnId}:${reply.id}`}
-                      disabled={sendingReply}
+                      accessibilityRole="button"
+                      disabled={!agentReady || sendingReply || savingBudget || ending}
                       onPress={() => handleApproveReply(currentTurnId, reply.id)}
                       style={[styles.replyBtn, sendingReply && styles.replyBtnDisabled]}>
                       <Text style={styles.replyText}>{reply.text}</Text>
@@ -470,7 +562,8 @@ export default function LiveCallScreen() {
                   {quickReplies.map((qr) => (
                     <Pressable
                       key={qr.id}
-                      disabled={sendingReply}
+                      accessibilityRole="button"
+                      disabled={!agentReady || sendingReply || ending}
                       onPress={() => handleApproveReply('quick', qr.id)}
                       style={styles.quickChip}>
                       <Text style={styles.quickText}>{qr.text}</Text>
@@ -489,12 +582,32 @@ export default function LiveCallScreen() {
                   maxLength={500}
                 />
                 <Pressable
+                  accessibilityLabel="Speak custom reply"
+                  accessibilityRole="button"
                   onPress={handleSendCustom}
-                  disabled={sendingReply || !customText.trim()}
+                  disabled={sendingReply || ending || !agentReady || !customText.trim()}
                   style={styles.sendBtn}>
                   <Send size={16} color={Colors.charcoal} />
                 </Pressable>
               </View>
+              {agentReady ? (
+                <View style={styles.customRow}>
+                  <TextInput
+                    style={styles.customInput}
+                    accessibilityLabel="Maximum budget in rupees"
+                    placeholder="Maximum budget (INR)"
+                    placeholderTextColor="rgba(232,229,217,0.7)"
+                    keyboardType="numeric"
+                    editable={!savingBudget}
+                    value={budget}
+                    onChangeText={setBudget}
+                  />
+                  <Pressable accessibilityRole="button" style={styles.replyBtn}
+                    disabled={savingBudget || sendingReply} onPress={updateBudget}>
+                    <Text style={styles.replyText}>{savingBudget ? 'Saving…' : 'Update budget'}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
           ) : null}
         </ScrollView>
@@ -516,6 +629,7 @@ export default function LiveCallScreen() {
           </Pressable>
 
           <Pressable
+            disabled={ending}
             onPress={handleEndCall}
             accessibilityRole="button"
             accessibilityLabel="End call"
@@ -525,9 +639,17 @@ export default function LiveCallScreen() {
           </Pressable>
 
           <Pressable
-            onPress={() => setSpeaker((prev) => !prev)}
+            onPress={async () => {
+              try {
+                await liveKitAdapter.enablePlayback(!speaker);
+                setAudioBlocked(false);
+                setSpeaker(!speaker);
+              } catch {
+                setStatusMessage('Audio unavailable. Check device permissions and try again.');
+              }
+            }}
             accessibilityRole="button"
-            accessibilityLabel={speaker ? 'Disable speaker' : 'Enable speaker'}
+            accessibilityLabel={Platform.OS === 'web' ? 'Enable audio playback' : speaker ? 'Disable speaker' : 'Enable speaker'}
             style={[styles.controlBtn, speaker && styles.controlBtnActive]}>
             {speaker ? (
               <Volume2 size={24} color={Colors.charcoal} />
@@ -535,7 +657,7 @@ export default function LiveCallScreen() {
               <VolumeX size={24} color={Colors.white} />
             )}
             <Text style={[styles.controlLabel, speaker && styles.controlLabelActive]}>
-              Speaker
+              {Platform.OS === 'web' ? audioBlocked ? 'Enable audio' : 'Play audio' : 'Speaker'}
             </Text>
           </Pressable>
         </View>
@@ -623,7 +745,7 @@ const styles = StyleSheet.create({
   },
   replyBtnDisabled: { opacity: 0.6 },
   replyText: { fontSize: 13, fontWeight: '500', color: Colors.white },
-  quickScroll: { maxHeight: 40 },
+  quickScroll: { height: 44, flexGrow: 0 },
   quickChip: {
     backgroundColor: 'rgba(255,255,255,0.12)',
     borderRadius: Radius.full,
@@ -643,8 +765,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   sendBtn: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
     borderRadius: 20,
     backgroundColor: Colors.stone,
     alignItems: 'center',

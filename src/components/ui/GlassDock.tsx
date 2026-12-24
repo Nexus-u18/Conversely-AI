@@ -1,6 +1,6 @@
 import { Home, Phone, User, Users } from 'lucide-react-native';
 import React, { useEffect } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -85,10 +85,10 @@ function DockItem({
     <Pressable
       onPress={onPress}
       onPressIn={() => {
-        pressScale.value = withSpring(0.92, { damping: 18, stiffness: 420 });
+        pressScale.set(withSpring(0.92, { damping: 18, stiffness: 420 }));
       }}
       onPressOut={() => {
-        pressScale.value = withSpring(1, ICON_SPRING);
+        pressScale.set(withSpring(1, ICON_SPRING));
       }}
       accessibilityRole="tab"
       accessibilityLabel={label}

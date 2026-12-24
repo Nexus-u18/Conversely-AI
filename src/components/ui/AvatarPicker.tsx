@@ -1,5 +1,5 @@
 import { Dices } from 'lucide-react-native';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -374,7 +374,9 @@ const TICK_LINES = Array.from({ length: TICKS }, (_, i) => {
   };
 });
 
-const pad3 = (v: number) => String(((v % 1000) + 1000) % 1000).padStart(3, '0');
+function shuffleStep() {
+  return 3 + Math.floor(Math.random() * 5);
+}
 
 export interface AvatarPickerProps {
   initialVariant?: number;
@@ -426,7 +428,7 @@ export const AvatarPicker = React.memo(function AvatarPicker({
   };
 
   const handleShuffle = () => {
-    const step = 3 + Math.floor(Math.random() * 5);
+    const step = shuffleStep();
     const nextVariant = variant + step;
     playSound('snap');
     animateSpin(180);

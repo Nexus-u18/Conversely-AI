@@ -1,7 +1,5 @@
 import { router } from 'expo-router';
 import {
-  MessageSquareText,
-  PhoneOff,
   ShieldCheck,
 } from 'lucide-react-native';
 import React, { useState } from 'react';
@@ -22,29 +20,31 @@ import {
   Card,
   LabelInput,
   ScreenHeader,
-  StateView,
-  WaveformIndicator,
 } from '@/components/ui';
 import { Colors, Spacing, Typography } from '@/constants/colors';
 import { useAuth } from '@/contexts/AuthContext';
-import { isBackendConfigured } from '@/services/api';
+import { prepareDraft } from '@/services/callDraft';
+import { userService } from '@/services/api';
 import { buildAiDisclosure } from '@/services/livekit';
-import type { TranscriptEntry } from '@/types';
 
-type Stage = 'compose' | 'review' | 'live';
+type Stage = 'compose' | 'review';
 
 export default function AiAssistantScreen() {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
   const [stage, setStage] = useState<Stage>('compose');
   const [recipientPhone, setRecipientPhone] = useState('');
   const [instructions, setInstructions] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [transcript] = useState<TranscriptEntry[]>([]);
+  const [busy, setBusy] = useState(false);
 
   const disclosure = buildAiDisclosure(user?.displayName ?? user?.phoneNumber);
-  const backendReady = isBackendConfigured();
+
 
   const handleReview = () => {
+    if (recipientPhone.replace(/\D/g, '').length < 7) {
+      setError('Enter a registered mobile number including its country code.');
+      return;
+    }
     if (instructions.trim().length < 8) {
       setError('Describe clearly what you want the AI assistant to communicate.');
       return;
@@ -53,12 +53,25 @@ export default function AiAssistantScreen() {
     setStage('review');
   };
 
-  const handleStartSession = () => {
-    setStage('live');
-  };
-
-  const handleEndSession = () => {
-    setStage('compose');
+  const handleStartSession = async () => {
+    if (busy) return;
+    setBusy(true);
+    const result = await userService.searchByPhone(recipientPhone.trim(), session?.accessToken);
+    setBusy(false);
+    if (!result.ok || !result.data.user) {
+      setError(result.ok ? 'No registered user found.' : result.error.message);
+      setStage('compose');
+      return;
+    }
+    const peer = result.data.user;
+    const draftId = prepareDraft({
+      request: { recipientId: peer.id, mode: 'ai_assisted', goalText: instructions.trim() },
+      privateNotes: '',
+    });
+    router.push({ pathname: '/pre-call', params: {
+      recipientId: peer.id, recipientName: peer.displayName || peer.phoneNumber,
+      mode: 'ai_assisted', draftId,
+    } });
   };
 
   return (
@@ -82,7 +95,7 @@ export default function AiAssistantScreen() {
               </Text>
             </View>
             <Text style={styles.disclosureBody}>
-              At the start of every AI-assisted call, the assistant announces:
+              The recipient sees an AI disclosure. You can also choose to say
               &ldquo;{disclosure}&rdquo;
             </Text>
           </Card>
@@ -91,7 +104,7 @@ export default function AiAssistantScreen() {
             <>
               <View style={styles.formBlock}>
                 <LabelInput
-                  label="Recipient mobile number"
+                  label="Recipient number with country code"
                   corner={20}
                   value={recipientPhone}
                   onChangeText={setRecipientPhone}
@@ -139,7 +152,8 @@ export default function AiAssistantScreen() {
                   style={styles.flex}
                 />
                 <Button
-                  title="Start assistant"
+                  title="Prepare call"
+                  loading={busy}
                   onPress={handleStartSession}
                   icon={<AiIcon size={16} color={Colors.white} />}
                   style={styles.flex}
@@ -148,70 +162,6 @@ export default function AiAssistantScreen() {
             </>
           ) : null}
 
-          {stage === 'live' ? (
-            <>
-              <Card variant="white" style={styles.liveCard}>
-                <Badge
-                  label={backendReady ? 'Connecting' : 'Backend required'}
-                  variant={backendReady ? 'olive' : 'warning'}
-                />
-                <Text style={styles.liveTitle}>
-                  {backendReady
-                    ? 'AI conversation session'
-                    : 'Voice AI backend not connected'}
-                </Text>
-                <Text style={styles.liveSubtitle}>
-                  {backendReady
-                    ? 'Your AI assistant is prepared to speak on your behalf via LiveKit.'
-                    : 'Configure EXPO_PUBLIC_API_URL and your LiveKit AI agent to start a real conversation. No simulated transcript is shown.'}
-                </Text>
-                <View style={styles.waveCenter}>
-                  <WaveformIndicator
-                    active={backendReady}
-                    color={Colors.olive}
-                    barCount={7}
-                    height={32}
-                  />
-                </View>
-              </Card>
-
-              <Card variant="white" padded={false}>
-                <View style={styles.transcriptHeader}>
-                  <MessageSquareText size={16} color={Colors.charcoal} />
-                  <Text style={styles.transcriptTitle}>Live transcript</Text>
-                </View>
-                {transcript.length === 0 ? (
-                  <StateView
-                    icon={<MessageSquareText size={20} color={Colors.charcoalLight} />}
-                    title="No transcript entries yet"
-                    description="Real-time utterances will appear here once an active AI call is connected."
-                  />
-                ) : (
-                  transcript.map((entry) => (
-                    <View key={entry.id} style={styles.transcriptRow}>
-                      <Text style={styles.transcriptSpeaker}>
-                        {entry.speaker === 'ai_assistant'
-                          ? 'AI Assistant'
-                          : entry.speaker}
-                      </Text>
-                      <Text style={styles.transcriptText}>{entry.text}</Text>
-                    </View>
-                  ))
-                )}
-              </Card>
-
-              <Button
-                title="End conversation"
-                onPress={handleEndSession}
-                variant="danger"
-                size="lg"
-                fullWidth
-                icon={<PhoneOff size={18} color={Colors.white} />}
-              />
-            </>
-          ) : null}
-
-          {stage !== 'live' ? (
             <Button
               title="Search registered users instead"
               onPress={() => router.push('/search')}
@@ -219,7 +169,6 @@ export default function AiAssistantScreen() {
               size="sm"
               fullWidth
             />
-          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -276,56 +225,5 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: Spacing.md,
   },
-  liveCard: {
-    alignItems: 'center',
-    gap: Spacing.sm,
-    paddingVertical: Spacing.xl,
-  },
-  liveTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: Colors.charcoal,
-    textAlign: 'center',
-  },
-  liveSubtitle: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: Colors.charcoalLight,
-    textAlign: 'center',
-    maxWidth: 300,
-  },
-  waveCenter: {
-    marginTop: Spacing.md,
-  },
-  transcriptHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.stone,
-  },
-  transcriptTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: Colors.charcoal,
-  },
-  transcriptRow: {
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.stone,
-  },
-  transcriptSpeaker: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: Colors.olive,
-    marginBottom: 2,
-  },
-  transcriptText: {
-    fontSize: 14,
-    lineHeight: 20,
-    color: Colors.charcoal,
-  },
+
 });

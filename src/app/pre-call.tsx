@@ -24,10 +24,12 @@ import {
 import { Colors, Radius, Spacing } from '@/constants/colors';
 import { useAuth } from '@/contexts/AuthContext';
 import { buildAiDisclosure } from '@/services/livekit';
-import type { CallMode } from '@/types';
+import { prepareDraft, readDraft } from '@/services/callDraft';
+import type { CallMode, PreCallConstraints } from '@/types';
 
 export default function PreCallScreen() {
   const params = useLocalSearchParams<{
+    draftId?: string;
     recipientId?: string;
     recipientName?: string;
     recipientPhone?: string;
@@ -38,11 +40,15 @@ export default function PreCallScreen() {
   const [mode, setMode] = useState<CallMode>(
     params.mode === 'ai_assisted' ? 'ai_assisted' : 'direct',
   );
-  const [instructions, setInstructions] = useState('');
+  const [instructions, setInstructions] = useState(() => readDraft(params.draftId)?.request.goalText ?? '');
   const [showPrefs, setShowPrefs] = useState(false);
   const [language, setLanguage] = useState<'en-IN' | 'hi-IN' | 'hinglish'>('en-IN');
   const [purpose, setPurpose] = useState('');
   const [preferredDay, setPreferredDay] = useState('');
+  const [alternativeDays, setAlternativeDays] = useState('');
+  const [unavailableDays, setUnavailableDays] = useState('');
+  const [availableBefore, setAvailableBefore] = useState('');
+  const [privateNotes, setPrivateNotes] = useState('');
   const [availableAfter, setAvailableAfter] = useState('');
   const [maxBudget, setMaxBudget] = useState('');
   const [noAdvance, setNoAdvance] = useState(false);
@@ -61,32 +67,45 @@ export default function PreCallScreen() {
       return;
     }
     setError(null);
-    const parsedBudget = maxBudget.trim() !== '' ? Number(maxBudget.trim()) : undefined;
-    const constraints: Record<string, unknown> = {};
-    if (preferredDay.trim()) constraints.preferredDay = preferredDay.trim();
-    if (availableAfter.trim()) constraints.availableAfter = availableAfter.trim();
-    if (parsedBudget !== undefined && Number.isFinite(parsedBudget) && parsedBudget >= 0) {
-      constraints.maxBudget = parsedBudget;
-      constraints.currency = 'INR';
+    const assisted = mode === 'ai_assisted';
+    const amount = maxBudget.trim().replace(/^₹\s*/, '').replaceAll(',', '');
+    if (assisted && maxBudget.trim() && (!/^\d+(\.\d{1,2})?$/.test(amount) || !Number.isFinite(Number(amount)))) {
+      setError('Enter a non-negative budget in rupees.');
+      return;
     }
-    if (noAdvance) constraints.advancePaymentAllowed = false;
-
+    const after = availableAfter.trim();
+    const before = availableBefore.trim();
+    if (assisted && ([after, before].some(t => t && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) || (after && before && before <= after))) {
+      setError('Use 24-hour HH:MM times with the end later than the start.');
+      return;
+    }
+    const days = (text: string) => text.split(',').map(day => day.trim()).filter(Boolean);
+    const choices = [preferredDay.trim(), ...days(alternativeDays), ...days(unavailableDays)];
+    if (assisted && choices.some(day => day && !/^(mon(day)?|tue(s(day)?)?|wed(nesday)?|thu(r(s(day)?)?)?|fri(day)?|sat(urday)?|sun(day)?)$/i.test(day))) {
+      setError('Use weekday names in English, with one preferred day and commas between alternatives.');
+      return;
+    }
+    const constraints: PreCallConstraints = {
+      preferredDay: preferredDay.trim() || undefined,
+      alternativeDays: days(alternativeDays),
+      unavailableDays: days(unavailableDays),
+      availableAfter: after || undefined,
+      availableBefore: before || undefined,
+      maxBudget: amount ? Number(amount) : undefined,
+      advancePaymentAllowed: noAdvance ? false : undefined,
+    };
+    const recipientId = params.recipientId ?? '';
+    const draftId = prepareDraft({
+      request: assisted ? {
+        recipientId, mode, goalText: instructions.trim(), language, purpose: purpose.trim(),
+        tone: tone.trim(), openingMessage: openingMessage.trim(),
+        additionalContext: additionalContext.trim(), constraints,
+      } : { recipientId, mode },
+      privateNotes: assisted ? privateNotes.trim() : '',
+    });
     router.push({
       pathname: '/call/live',
-      params: {
-        role: 'caller',
-        recipientId: params.recipientId ?? '',
-        recipientName,
-        recipientPhone,
-        mode,
-        aiInstructions: mode === 'ai_assisted' ? instructions.trim() : '',
-        language,
-        purpose: purpose.trim(),
-        tone: tone.trim(),
-        openingMessage: openingMessage.trim(),
-        additionalContext: additionalContext.trim(),
-        constraintsJson: Object.keys(constraints).length > 0 ? JSON.stringify(constraints) : '',
-      },
+      params: { role: 'caller', recipientId, recipientName, mode, draftId },
     });
   };
 
@@ -166,7 +185,6 @@ export default function PreCallScreen() {
                   setInstructions(text);
                   if (error) setError(null);
                 }}
-                error={error}
               />
 
               <Pressable
@@ -205,8 +223,11 @@ export default function PreCallScreen() {
                       </Pressable>
                     ))}
                   </View>
-                  <LabelInput label="Call purpose" corner={16} value={purpose} onChangeText={setPurpose} />
-                  <LabelInput label="Preferred day" corner={16} value={preferredDay} onChangeText={setPreferredDay} />
+                  <LabelInput label="Call purpose" maxLength={120} corner={16} value={purpose} onChangeText={setPurpose} />
+                  <LabelInput label="Preferred day" helper="Use English weekday names, e.g. Saturday." corner={16} value={preferredDay} onChangeText={setPreferredDay} />
+                  <LabelInput label="Alternative days (comma-separated)" corner={16} value={alternativeDays} onChangeText={setAlternativeDays} />
+                  <LabelInput label="Unavailable days (comma-separated)" corner={16} value={unavailableDays} onChangeText={setUnavailableDays} />
+                  <LabelInput label="Available before (HH:MM)" corner={16} value={availableBefore} onChangeText={setAvailableBefore} />
                   <LabelInput label="Available after (HH:MM)" corner={16} value={availableAfter} onChangeText={setAvailableAfter} />
                   <LabelInput label="Max budget (INR)" corner={16} value={maxBudget} onChangeText={setMaxBudget} keyboardType="numeric" />
                   <Pressable
@@ -216,15 +237,21 @@ export default function PreCallScreen() {
                       {noAdvance ? 'No advance payment: ON' : 'No advance payment: OFF'}
                     </Text>
                   </Pressable>
-                  <LabelInput label="Conversation tone" corner={16} value={tone} onChangeText={setTone} />
+                  <LabelInput label="Conversation tone" maxLength={60} corner={16} value={tone} onChangeText={setTone} />
                   <LabelInput
-                    label="Opening message draft (never auto-spoken)"
+                    label="Opening draft (tap to speak)" maxLength={500}
                     corner={16}
                     value={openingMessage}
                     onChangeText={setOpeningMessage}
                   />
                   <LabelInput
-                    label="Additional context"
+                    label="Private notes (only on this device)"
+                    corner={16}
+                    value={privateNotes}
+                    onChangeText={setPrivateNotes}
+                  />
+                  <LabelInput
+                    label="Additional context for AI" maxLength={1000}
                     corner={16}
                     value={additionalContext}
                     onChangeText={setAdditionalContext}
@@ -246,6 +273,7 @@ export default function PreCallScreen() {
             </View>
           ) : null}
 
+          {error && mode === 'ai_assisted' ? <Text accessibilityRole="alert">{error}</Text> : null}
           <View style={styles.footer}>
             <Button
               title={

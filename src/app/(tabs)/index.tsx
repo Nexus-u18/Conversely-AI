@@ -1,11 +1,11 @@
-import { router } from 'expo-router';
+import { useFocusEffect, router } from 'expo-router';
 import {
   ArrowUpRight,
-  Phone,
   Search,
+  Phone,
   WifiOff,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Pressable,
   RefreshControl,
@@ -27,7 +27,7 @@ import {
   StateView,
   type CountryCodeOption,
 } from '@/components/ui';
-import { Colors, Radius, Shadows, Spacing, Typography } from '@/constants/colors';
+import { Colors, Radius, Spacing, Typography } from '@/constants/colors';
 import { useAuth } from '@/contexts/AuthContext';
 import { callService, isBackendConfigured } from '@/services/api';
 import type { CallRecord } from '@/types';
@@ -43,6 +43,11 @@ export default function HomeScreen() {
   const { user, session, isAuthenticated } = useAuth();
   const [country, setCountry] = useState<CountryCodeOption>(COUNTRY_CODES[0]);
   const [quickSearch, setQuickSearch] = useState('');
+  const openSearch = () => {
+    const value = quickSearch.trim();
+    const phone = value && !value.startsWith('+') ? country.code + value : value;
+    router.push({ pathname: '/search', params: { phone } });
+  };
   const [recentCalls, setRecentCalls] = useState<CallRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -63,11 +68,11 @@ export default function HomeScreen() {
       setErrorMessage(result.error.message);
     }
     setLoading(false);
-  }, [backendReady, session?.accessToken]);
+  }, [backendReady, session]);
 
-  useEffect(() => {
-    loadRecentCalls();
-  }, [loadRecentCalls]);
+  useFocusEffect(useCallback(() => {
+    void loadRecentCalls();
+  }, [loadRecentCalls]));
 
   const greetingName = user?.displayName?.trim().split(/\s+/)[0] || null;
 
@@ -116,9 +121,12 @@ export default function HomeScreen() {
               onChangeText={setQuickSearch}
               keyboardType="phone-pad"
               returnKeyType="search"
-              onSubmitEditing={() => router.push('/search')}
+              onSubmitEditing={openSearch}
             />
           </View>
+          <Pressable onPress={openSearch} accessibilityRole="button" accessibilityLabel="Find registered user" hitSlop={10} style={{ alignSelf: 'center' }}>
+            <Search size={24} color={Colors.olive} />
+          </Pressable>
         </View>
 
         <Pressable

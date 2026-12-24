@@ -1,6 +1,6 @@
-import { router } from 'expo-router';
+import { useFocusEffect, router } from 'expo-router';
 import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, WifiOff } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
   RefreshControl,
@@ -49,11 +49,11 @@ export default function CallsScreen() {
       setErrorMessage(result.error.message);
     }
     setLoading(false);
-  }, [backendReady, session?.accessToken]);
+  }, [backendReady, session]);
 
-  useEffect(() => {
-    loadCalls();
-  }, [loadCalls]);
+  useFocusEffect(useCallback(() => {
+    void loadCalls();
+  }, [loadCalls]));
 
   const filtered = useMemo(() => {
     if (filter === 'missed') return calls.filter((c) => c.status === 'missed');

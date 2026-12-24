@@ -97,8 +97,8 @@ function OtpCell({
         withTiming(homeX, { duration: 55 }),
       );
       const drainDelay = 300 + (total - 1 - index) * 45;
-      digitY.value = withDelay(drainDelay, withTiming(8, { duration: 220 }));
-      digitOpacity.value = withDelay(drainDelay, withTiming(0, { duration: 220 }));
+      digitY.set(withDelay(drainDelay, withTiming(8, { duration: 220 })));
+      digitOpacity.set(withDelay(drainDelay, withTiming(0, { duration: 220 })));
     } else {
       x.value = homeX;
       radius.value = corner;
