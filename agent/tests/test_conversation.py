@@ -205,3 +205,52 @@ async def test_hindi_hinglish_fallback_replies() -> None:
     res = await engine.process_caller_utterance("Monday ko 11 AM available hai.")
     assert "4 PM" in res.suggestions_event.replies[0].text
     assert "slot" in res.suggestions_event.replies[0].text.lower()
+
+
+async def test_groq_gpt_oss_uses_low_reasoning_and_retries_json_validate_failed() -> None:
+    class _FakeErr(Exception):
+        status_code = 400
+
+    calls: list[dict] = []
+
+    class _FakeMsg:
+        content = '{"suggested_replies":[{"text":"Could I get a slot after 4 PM?"}]}'
+
+    class _FakeChoice:
+        message = _FakeMsg()
+
+    class _FakeUsage:
+        prompt_tokens = 120
+        completion_tokens = 40
+
+    class _FakeCompletion:
+        choices = [_FakeChoice()]
+        usage = _FakeUsage()
+
+    class _FakeCompletions:
+        async def create(self, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise _FakeErr("Error code: 400 - json_validate_failed: Failed to validate JSON.")
+            return _FakeCompletion()
+
+    class _FakeChat:
+        completions = _FakeCompletions()
+
+    class _FakeGroq:
+        chat = _FakeChat()
+
+    settings = Settings(
+        groq_api_key="gsk_fake_for_unit_test_00000",  # type: ignore[arg-type]
+        groq_model="openai/gpt-oss-20b",
+    )
+    svc = LLMService(settings)
+    svc._groq_client = _FakeGroq()
+
+    res = await svc._call_groq("sys", "usr")
+    assert res.provider == "groq"
+    assert len(calls) == 2
+    assert calls[0].get("reasoning_effort") == "low"
+    assert calls[0].get("max_completion_tokens", 0) >= 900
+    assert calls[0].get("response_format") == {"type": "json_object"}
+    assert "response_format" not in calls[1]

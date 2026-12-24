@@ -30,7 +30,10 @@ COMPACT_SYSTEM_PROMPT = (
     '"missing_information":[],"suggested_replies":[{"text":"...","intent":"contextual",'
     '"requires_confirmation":false}],"activity_note":"short status"}\n'
     "Rules: Generate EXACTLY 3 concise, natural, polite replies (max 18 words each) in the requested language "
-    "(en-IN for Indian English, hi-IN/Hinglish if requested). Respect user constraints. Do not invent facts. "
+    "(en-IN for Indian English, hi-IN/Hinglish if requested). "
+    "Each reply is spoken ALOUD by the assisted user TO the caller in FIRST PERSON ('Could I...', 'Is there...', 'I prefer...'). "
+    "NEVER talk to the assisted user ('Would you like...'). "
+    "Respect user constraints. Do not invent facts. "
     "Do NOT reveal the user's exact maximum budget number unless explicitly asked—prefer saying 'Is there a lower-cost option?'."
 )
 

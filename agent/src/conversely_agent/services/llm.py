@@ -96,6 +96,12 @@ def _extract_retry_after(exc: Exception) -> float | None:
         return None
 
 
+def _is_json_validation_error(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    return status == 400 and ("failed to validate json" in msg or "json_validate_failed" in msg)
+
+
 def _is_rate_limit(exc: Exception) -> bool:
     status = getattr(exc, "status_code", None)
     if status == 429:
@@ -147,20 +153,30 @@ class LLMService:
         client = self._get_groq_client()
         t0 = time.perf_counter()
         last_exc: Exception | None = None
+        is_gpt_oss = "gpt-oss" in self._groq_model.lower()
+        # Reasoning models (e.g. openai/gpt-oss-20b) can exhaust small token budgets
+        # before closing the JSON object, causing HTTP 400 json_validate_failed.
+        max_out = max(self._settings.llm_max_tokens, 900) if is_gpt_oss else self._settings.llm_max_tokens
+        use_json_mode = True
 
         for attempt in range(2):
             try:
+                kwargs: dict[str, Any] = {
+                    "model": self._groq_model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.2,
+                    "max_completion_tokens": max_out,
+                }
+                if is_gpt_oss:
+                    kwargs["reasoning_effort"] = "low"
+                if use_json_mode:
+                    kwargs["response_format"] = {"type": "json_object"}
+
                 completion = await asyncio.wait_for(
-                    client.chat.completions.create(
-                        model=self._groq_model,
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        temperature=0.2,
-                        max_tokens=self._settings.llm_max_tokens,
-                        response_format={"type": "json_object"},
-                    ),
+                    client.chat.completions.create(**kwargs),
                     timeout=self._settings.llm_timeout_seconds,
                 )
                 content = completion.choices[0].message.content or "{}"
@@ -181,6 +197,11 @@ class LLMService:
             except Exception as exc:
                 last_exc = exc
                 self._usage.record_llm("groq", failed=True)
+                if attempt == 0 and _is_json_validation_error(exc) and use_json_mode:
+                    logger.info("Groq json_validate_failed on attempt 1; retrying without strict json_object mode")
+                    use_json_mode = False
+                    max_out = max(max_out, 1100)
+                    continue
                 if attempt == 0 and _is_rate_limit(exc):
                     delay = _extract_retry_after(exc)
                     if delay is not None and delay <= 2.0:
@@ -188,7 +209,7 @@ class LLMService:
                         continue
                 break
 
-        raise RuntimeError(f"Groq call failed: {type(last_exc).__name__}: {str(last_exc)[:160]}")
+        raise RuntimeError(f"Groq call failed: {type(last_exc).__name__}: {str(last_exc)[:200]}")
 
     async def _call_gemini(self, system_prompt: str, user_prompt: str) -> LLMGenerationResult:
         client = self._get_gemini_client()
