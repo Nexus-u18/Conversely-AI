@@ -2,7 +2,7 @@ import '@/utils/registerLiveKit';
 import { router, Stack, usePathname } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -13,16 +13,30 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 SplashScreen.preventAutoHideAsync();
 
 function RootNavigator() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isLoading } = useAuth();
   const pathname = usePathname();
+  const hasRedirectedRef = useRef(false);
 
   useEffect(() => {
-    if (!isAuthenticated) {
-      router.replace('/(auth)/welcome');
-    } else if (pathname === '/welcome') {
-      router.replace('/(tabs)');
+    if (isLoading) return;
+    const onWelcome = pathname === '/welcome' || pathname === '/(auth)/welcome';
+    if (isAuthenticated) {
+      hasRedirectedRef.current = true;
+      if (onWelcome) {
+        router.replace('/(tabs)');
+      }
+      return;
     }
-  }, [isAuthenticated, pathname]);
+    // Redirect unauthenticated users from root (/) to Welcome ONCE on initial mount
+    // so "Get started" (/phone), "Explore app first" (/), and direct deep links
+    // (/contacts, /setup-profile, /settings/*, etc.) all load without bouncing back.
+    if (!hasRedirectedRef.current) {
+      hasRedirectedRef.current = true;
+      if (pathname === '/') {
+        router.replace('/(auth)/welcome');
+      }
+    }
+  }, [isAuthenticated, isLoading, pathname]);
 
   return (
     <Stack

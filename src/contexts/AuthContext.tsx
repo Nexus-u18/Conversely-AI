@@ -32,17 +32,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // completely disabled in production builds and never bypasses server authentication).
   useEffect(() => {
     if (!__DEV__ || typeof window === 'undefined' || !window.location) return;
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const devToken = params.get('devToken');
-    const devUserId = params.get('devUserId');
+    // Support both #devToken=... (hash, preferred) and ?devToken=... (query string)
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const searchParams = new URLSearchParams(window.location.search.replace(/^\?/, ''));
+    const devToken = hashParams.get('devToken') || searchParams.get('devToken');
+    const devUserId = hashParams.get('devUserId') || searchParams.get('devUserId');
     if (!devToken || !devUserId) return;
 
     window.history.replaceState(window.history.state, '', window.location.pathname);
     let active = true;
+    setIsLoading(true);
     (async () => {
-      const res = await userService.getById(devUserId, devToken);
-      if (!active || !res.ok) return;
-      setSession({ accessToken: devToken, user: res.data });
+      try {
+        const res = await userService.getById(devUserId, devToken);
+        if (!active || !res.ok) return;
+        setSession({ accessToken: devToken, user: res.data });
+      } finally {
+        if (active) setIsLoading(false);
+      }
     })();
     return () => {
       active = false;
