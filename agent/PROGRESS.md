@@ -24,7 +24,11 @@ Architecture: **Approach B** — Direct RTC + LiveKit `AgentServer` (explicit di
   6. `agent/README.md` updated for verified LiveKit CLI `3.0.2` flags (`lk agent create/update --secrets-file .env --ignore-empty-secrets`).
 - [x] **Docs & Demo Readiness**: `docs/events-contract.md` (with copyable FastAPI + React/TS snippets) and `docs/demo-guide.md` complete.
 
+- [x] **Deployed to LiveKit Cloud (free Build plan, `ap-south`)**:
+  - Agent ID: **`CA_UFhbnqamaz2Y`**, Name: **`conversely-agent`**, Version: **`Ujw3kfq7KevH`**, Status: **`Running`** (`1 / 1 / 1` replicas)
+  - Cloud live call test verified end-to-end (`dispatch_to_ready: 2361 ms`, exact STT transcript `"Saturday is booked. Monday at eleven a.m. is free for 1200 rupees."`, `final_tx: 471 ms`, automatic Groq→Gemini fallback succeeded seamlessly, `budget_800_leaked: false`, `spoofed_rpc: unauthorized`, `duplicate_rpc: duplicate`, `approve_to_first_non_silent_audio: 656 ms`, `39` non-silent remote PCM frames, `summary_goal_status: incomplete`, `regular_private_events: 0`, **0** leftover active rooms)
+
 ## Remaining External / Human Items
 - Teammate frontend/backend integration & live two-device physical audio test (repo `upstream/main` still only has initial `README.md`).
-- User approval before `git push` to `origin` and `lk agent create` deployment to LiveKit Cloud.
-- Rotate API keys shared earlier in chat before public submission / after the hackathon.
+- Rotate API keys shared earlier in chat before public submission / after the hackathon (`lk agent update --secrets-file .env --ignore-empty-secrets`).
+- Optionally tail `lk agent logs` during first teammate rehearsal to inspect why Groq fell back to Gemini from `ap-south`.
