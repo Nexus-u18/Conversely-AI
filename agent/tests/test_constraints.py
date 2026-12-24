@@ -117,3 +117,14 @@ def test_unavailable_day_tracked_separately_from_proposed_day() -> None:
     assert facts.get("day") == "Monday"
     assert facts.get("time") == "11:00"
     assert facts.get("caller_confirmed") is not True
+
+
+def test_word_spelled_time_and_simple_is_booked() -> None:
+    assert parse_time_to_24h("Monday at eleven a.m.") == "11:00"
+    assert parse_time_to_24h("four thirty pm") == "16:30"
+    facts = extract_deterministic_facts("Saturday is booked. Monday at eleven a.m. is free for 1000 rupees.")
+    assert facts.get("slot_unavailable") is True
+    assert facts.get("unavailable_day") == "Saturday"
+    assert facts.get("caller_confirmed") is not True
+    assert facts.get("time") == "11:00"
+    assert facts.get("price") == 1000.0
