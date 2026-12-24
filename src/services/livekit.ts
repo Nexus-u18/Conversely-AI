@@ -200,8 +200,13 @@ export const liveKitAdapter = {
         if (track?.kind === Track.Kind.Audio && Platform.OS === 'web' && typeof document !== 'undefined') {
           const el = track.attach() as HTMLAudioElement;
           el.autoplay = true;
+          el.setAttribute('playsinline', 'true');
+          el.muted = false;
+          el.volume = 1.0;
           el.style.display = 'none';
           document.body.appendChild(el);
+          // Mobile browsers (Android Chrome) may require an explicit play() promise
+          el.play?.().catch(() => {});
           audioElements.push(el);
         }
       },
@@ -223,6 +228,11 @@ export const liveKitAdapter = {
 
     try {
       await room.connect(session.livekitUrl, session.token);
+
+      // Unlock audio playback on mobile browsers (Android Chrome autoplay policy)
+      if (Platform.OS === 'web' && typeof room.startAudio === 'function') {
+        await room.startAudio().catch(() => {});
+      }
 
       // Assisted user (caller in ai_assisted mode) keeps mic OFF by default.
       // Regular user enables mic with echo cancellation / noise suppression / auto gain.
