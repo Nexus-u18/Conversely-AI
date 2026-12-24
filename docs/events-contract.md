@@ -103,3 +103,102 @@ Optional (strongly recommended so summaries survive early tab closes). Configure
 - **Endpoint**: `POST {BACKEND_BASE_URL}/api/internal/calls/{call_id}/summary`
 - **Headers**: `Content-Type: application/json`, `X-Agent-Secret: {AGENT_SHARED_SECRET}`
 - **Body**: `CallSummary` JSON object (same shape as `call_summary.summary`).
+
+---
+
+## 7. Copyable Integration Snippets
+
+### Backend (FastAPI) — Explicit Dispatch on Call Accept
+```python
+import json, os
+from livekit import api
+
+async def dispatch_conversely_agent(
+    call_id: str,
+    assisted_identity: str,
+    regular_identity: str,
+    goal_text: str,
+    language: str = "en-IN",
+    constraints: dict | None = None,
+) -> str:
+    room_name = f"call-{call_id}"
+    metadata = json.dumps({
+        "call_id": call_id,
+        "assisted_user_identity": assisted_identity,
+        "regular_user_identity": regular_identity,
+        "language": language,
+        "goal_text": goal_text,
+        "constraints": constraints or {},
+    })
+    lk = api.LiveKitAPI()  # reads LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET
+    try:
+        dispatch = await lk.agent_dispatch.create_dispatch(
+            api.CreateAgentDispatchRequest(
+                agent_name=os.getenv("LIVEKIT_AGENT_NAME", "conversely-agent"),
+                room=room_name,
+                metadata=metadata,
+            )
+        )
+        return dispatch.id
+    finally:
+        await lk.aclose()
+```
+
+### Backend (FastAPI) — Summary Callback Endpoint
+```python
+import hmac, os
+from fastapi import APIRouter, Header, HTTPException
+
+router = APIRouter()
+
+@router.post("/api/internal/calls/{call_id}/summary")
+async def save_call_summary(
+    call_id: str,
+    summary: dict,
+    x_agent_secret: str = Header(default=""),
+):
+    expected = os.getenv("AGENT_SHARED_SECRET", "")
+    if not expected or not hmac.compare_digest(x_agent_secret, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized agent callback")
+    # Persist `summary` into SQLite for `call_id`
+    return {"ok": True, "call_id": call_id}
+```
+
+### Frontend (React / TypeScript) — Subscribe & Approve Reply
+```ts
+import { Room, RoomEvent } from "livekit-client";
+
+// 1. Listen for private events (Assisted User UI) & public speaking status (both)
+room.on(RoomEvent.DataReceived, (payload: Uint8Array, _participant, _kind, topic?: string) => {
+  const event = JSON.parse(new TextDecoder().decode(payload));
+  if (topic === "conversely.events") {
+    // Handle agent_ready | transcript | suggestions | constraint_warning | goal_progress | agent_activity | call_summary | agent_error
+  } else if (topic === "conversely.status") {
+    // Handle speaking_status ("idle" | "synthesizing" | "speaking" | "error")
+  }
+});
+
+// 2. Approve a suggested reply (Assisted User ONLY)
+export async function sendSelectedReply(
+  room: Room,
+  agentIdentity: string,
+  turnId: string,
+  replyId: string,
+) {
+  const raw = await room.localParticipant.performRpc({
+    destinationIdentity: agentIdentity,
+    method: "selected_reply",
+    payload: JSON.stringify({
+      request_id: crypto.randomUUID(),
+      turn_id: turnId,
+      reply_id: replyId,
+    }),
+    responseTimeout: 15000,
+  });
+  return JSON.parse(raw);
+}
+```
+
+### Recommended Audio Settings (Client Mic Capture)
+- **Regular User**: `audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }`
+- **Assisted User**: Keep microphone **disabled / unpublished by default** (can toggle on later only if desired).

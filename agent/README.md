@@ -92,17 +92,17 @@ uv run python -m conversely_agent.main dev
 
 ---
 
-## Deployment to LiveKit Cloud
+## Deployment to LiveKit Cloud (CLI 3.0.2 verified)
 Do not deploy until ready and approved:
 ```powershell
 cd agent
 lk cloud auth
 lk project set-default "Conversely AI"
-lk agent create        # generates livekit.toml & deploys using Dockerfile
-lk agent update-secrets --secrets-file .env
+lk agent create --secrets-file .env --ignore-empty-secrets   # generates livekit.toml & deploys Dockerfile
 lk agent status
 lk agent logs
 ```
-For subsequent updates: `lk agent deploy`.
+To update secrets later: `lk agent update --secrets-file .env --ignore-empty-secrets`.  
+For subsequent code deployments: `lk agent deploy`.
 
 See [`../docs/events-contract.md`](../docs/events-contract.md) for the exact frontend/backend dispatch, event, RPC, and summary-callback contract.

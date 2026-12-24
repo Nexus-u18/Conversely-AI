@@ -1,17 +1,30 @@
 # Conversely AI — Agent Development Progress
 
 Branch: `feature/ai-voice`  
-Upstream: `https://github.com/Nexus-u18/Conversely-AI.git`  
+Upstream: `https://github.com/Nexus-u18/Conversely-AI.git` (`upstream` configured)  
 Fork (`origin`): `https://github.com/Srishti-Gupta74/Conversely-AI`  
-Architecture: **Approach B** — Direct RTC + LiveKit `AgentServer` (explicit dispatch) + Sarvam `STTRealtime`/`TTS` + Groq primary / Gemini backup  
+Architecture: **Approach B** — Direct RTC + LiveKit `AgentServer` (explicit dispatch) + Sarvam `STTRealtime`/`TTS` + Groq primary (`openai/gpt-oss-20b`) / Gemini backup (`gemini-3.5-flash-lite`)
 
-## Milestones
-- [x] **M1 (20%) — Foundation & Environment**: repo cloned, `feature/ai-voice` created, `.gitignore` protects `.env`, `uv` + Python 3.12.16 synced, SDK signatures verified (`livekit 1.3.0`, `livekit-agents 1.9.7`, `livekit-plugins-sarvam 1.9.7`, `groq 1.7.0`, `google-genai 3.12.0`), config/logging/usage tracker built, local `.env` + `.env.example` created
-- [x] **M2 (40%) — Real-Time Voice Infrastructure**: Direct RTC `ConverselyCallSession` (`AutoSubscribe.SUBSCRIBE_NONE`), explicit dispatch metadata validation, Sarvam `STTRealtime` (`saaras:v4`, `codemix` for Hinglish/Hindi, `transcribe` for `en-IN`), manual-only Sarvam `TTS` (`bulbul:v4-flash`, speaker compatibility guard `shubh_enhi_companion`), fixed-phrase PCM cache, `AcousticEchoGuard`
-- [x] **M3 (60%) — AI Intelligence & Agent Logic**: Groq primary (`openai/gpt-oss-20b`) + Gemini backup (`gemini-3.5-flash-lite`), structured JSON validation, isolated per-room memory, deterministic constraint engine (time/budget/advance/calendar/appearance-order day extraction), contradiction detection reopening confirmed fields, OTP/PIN/CVV/payment/prompt-injection guards, internal tools + clearly labelled mock calendar fixture, live goal progress, verified post-call summaries
-- [x] **M4 (80%) — Private Events, RPC & Integration**: fail-closed `EventEmitter` (`conversely.events` strictly targeted, `conversely.status` public only), authorized `RPCHandler` with `request_id` dedup + single-flight speech lock + stale-turn checks, optional FastAPI summary callback (`X-Agent-Secret`), `docs/events-contract.md`, `cli_sim.py` & `room_sim.py` harnesses
-- [x] **M5 (100%) — Hardening, Tests, Deploy Config & QA**: 41 offline pytest tests passing, `ruff` 100% clean, offline demo verified, `Dockerfile` + `.dockerignore` + `livekit.toml.example`, `agent/README.md`, minimal live smoke test run (results recorded in final delivery report)
+## Verification Status
+- [x] **Offline Lint & Test Suite**: `ruff check` clean, **59/59** `pytest` passing (covers all 10 conversation categories + failure/resilience/security/RPC/echo/caching cases)
+- [x] **Live Provider Smoke Checks**: LiveKit Cloud (`698 ms`), Groq (`1412 ms`), Gemini (`4432 ms`), Sarvam STT WS (`514 ms`), Sarvam TTS (`499 ms`)
+- [x] **Live End-to-End WebRTC Pipeline (`scripts/e2e_live_test.py --live`)**:
+  - Real Python agent worker registered with LiveKit Cloud (`11.1 s`), explicit dispatch to `agent_ready` (`2.6 s`)
+  - Real Hinglish `saaras:v4` `codemix` STT: `"Monday को 11:00 बजे slot available है, fee ₹1200 है।"` (11 partials, first partial `271 ms`)
+  - Real English WebRTC audio → Sarvam STT (`517 ms` from speech end) → live Groq suggestions (`1735 ms`) → deterministic `time_conflict` & `budget_conflict`
+  - **21 private events** delivered to `assisted` (all 7 types); **0 private events** leaked to `regular`
+  - Spoofed RPC rejected (`unauthorized`), duplicate `request_id` rejected (`duplicate`), authorized reply spoken & **2,183 real PCM frames** received by `regular`, fixed quick reply cached (`cache_hits: 1`), `call_summary` delivered on `end_call`
+  - Active rooms cleaned up to **0**
+- [x] **Live-Caught Bugs Fixed**:
+  1. `main.py` now calls `load_dotenv(AGENT_ROOT / ".env")` and passes credentials to `AgentServer`.
+  2. `constraints.py` now parses word-spelled times (`"eleven a.m."`, `"four thirty pm"`) and treats `"<day> is booked"` as unavailable (not confirmed).
+  3. `summary.py` no longer reports `"partially_completed"` when unresolved conflicts exist.
+  4. `suggestions.py` instructs the LLM not to reveal the user's exact private maximum budget number.
+  5. `e2e_live_test.py` timestamps the first *non-silent* remote PCM frame (`max(abs) > 80`).
+  6. `agent/README.md` updated for verified LiveKit CLI `3.0.2` flags (`lk agent create/update --secrets-file .env --ignore-empty-secrets`).
+- [x] **Docs & Demo Readiness**: `docs/events-contract.md` (with copyable FastAPI + React/TS snippets) and `docs/demo-guide.md` complete.
 
 ## Remaining External / Human Items
-- Real two-device browser/mobile integration testing once teammate's frontend & FastAPI backend are ready (and remote `git push` / `lk agent create` deployment after user approval).
-- Aligning root `README.md` stack listing with teammate (currently still mentions *React Native/Expo*, *Gemini API*, and *Kokoro-82M*).
+- Teammate frontend/backend integration & live two-device physical audio test (repo `upstream/main` still only has initial `README.md`).
+- User approval before `git push` to `origin` and `lk agent create` deployment to LiveKit Cloud.
+- Rotate API keys shared earlier in chat before public submission / after the hackathon.
