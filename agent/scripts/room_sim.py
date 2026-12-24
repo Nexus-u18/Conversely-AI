@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import uuid
 
@@ -178,10 +179,8 @@ async def run_room_test() -> None:
     finally:
         await assisted_room.disconnect()
         await regular_room.disconnect()
-        try:
+        with contextlib.suppress(Exception):
             await lk.room.delete_room(api.DeleteRoomRequest(room=room_name))
-        except Exception:
-            pass
         await lk.aclose()
         print(f"Cleaned up room '{room_name}'.")
 

@@ -13,6 +13,7 @@ Guarantees:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -368,14 +369,10 @@ class ConverselyCallSession:
         finally:
             pump_task.cancel()
             consume_task.cancel()
-            try:
+            with contextlib.suppress(Exception):
                 await stt_stream.aclose()
-            except Exception:
-                pass
-            try:
+            with contextlib.suppress(Exception):
                 await audio_stream.aclose()
-            except Exception:
-                pass
 
     async def _analyze_and_emit(self, turn_id: str, text: str) -> None:
         try:
@@ -462,18 +459,12 @@ class ConverselyCallSession:
         elapsed = time.monotonic() - self._session_started_at
         self._usage.record_livekit_session(session_seconds=elapsed)
 
-        try:
+        with contextlib.suppress(Exception):
             await self._stt.aclose()
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(Exception):
             await self._tts.aclose()
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(Exception):
             await self._llm.aclose()
-        except Exception:
-            pass
 
         logger.info(
             "Session cleaned up cleanly (call_id=%s, duration=%.1fs, private_events=%d)",

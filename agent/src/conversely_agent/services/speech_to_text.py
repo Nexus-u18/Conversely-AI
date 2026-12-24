@@ -85,8 +85,10 @@ def resolve_stt_mode(language: str) -> tuple[str, str]:
     """
     lang = (language or "en-IN").strip()
     low = lang.lower()
-    if low.startswith("hi") or "hinglish" in low or low == "auto":
-        return ("hi-IN" if low.startswith("hi") else "auto", "codemix")
+    if "hinglish" in low or low == "auto":
+        return ("auto", "codemix")
+    if low.startswith("hi"):
+        return ("hi-IN", "codemix")
     return ("en-IN", "transcribe")
 
 

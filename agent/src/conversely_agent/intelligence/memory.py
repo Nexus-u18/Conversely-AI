@@ -132,15 +132,19 @@ class ConversationMemory:
             c.field for c in conflicts if c.kind != "contradiction" and c.field
         }
 
-        if facts.get("slot_unavailable") and facts.get("day"):
+        unavail_day = facts.get("unavailable_day") or (facts.get("day") if facts.get("slot_unavailable") else None)
+        if facts.get("slot_unavailable") and unavail_day:
             self.rejected_offers.append(
                 {
                     "turn_id": turn_id,
-                    "day": facts["day"],
-                    "time": facts.get("time"),
+                    "day": unavail_day,
+                    "time": None if facts.get("unavailable_day") else facts.get("time"),
                     "reason": "Caller reported unavailable / fully booked",
                 }
             )
+
+        if facts.get("advance_payment_required") is False:
+            self.fields.pop("advance_amount", None)
 
         caller_confirmed = bool(facts.get("caller_confirmed"))
 
@@ -258,9 +262,13 @@ class ConversationMemory:
             f = self.fields.get("price")
             if f:
                 status = f.status
-                if status == "proposed" and self.constraints.max_budget is not None and isinstance(f.value, (int, float)):
-                    if f.value <= self.constraints.max_budget:
-                        status = "satisfied"
+                if (
+                    status == "proposed"
+                    and self.constraints.max_budget is not None
+                    and isinstance(f.value, (int, float))
+                    and f.value <= self.constraints.max_budget
+                ):
+                    status = "satisfied"
                 items.append(GoalRequirementItem(key="price", label="Budget / fee", status=status, value=f.value, detail=f.detail))
             else:
                 items.append(GoalRequirementItem(key="price", label="Budget / fee", status="pending"))

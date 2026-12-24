@@ -128,10 +128,20 @@ def extract_deterministic_facts(text: str) -> dict[str, Any]:
     low = (text or "").lower()
     facts: dict[str, Any] = {}
 
-    for day in DAYS_OF_WEEK:
-        if re.search(rf"\b{day}\b", low):
-            facts["day"] = day.capitalize()
-            break
+    # Scan days in order of appearance so "Saturday is booked. Monday at 11 AM?"
+    # doesn't misidentify Monday as the first-mentioned day.
+    day_matches = [
+        m.group(1).capitalize()
+        for m in re.finditer(
+            r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+            low,
+        )
+    ]
+    if day_matches:
+        # Prefer the day in the proposed/later clause when first sentence rejects another day
+        facts["day"] = day_matches[-1] if len(day_matches) > 1 and _is_clause_unavailable(low, day_matches[0]) else day_matches[0]
+        if len(day_matches) > 1 and _is_clause_unavailable(low, day_matches[0]):
+            facts["unavailable_day"] = day_matches[0]
 
     parsed_time = parse_time_to_24h(text)
     if parsed_time:
@@ -149,7 +159,10 @@ def extract_deterministic_facts(text: str) -> dict[str, Any]:
         facts["advance_payment_required"] = False
     elif _ADVANCE_RE.search(low):
         facts["advance_payment_required"] = True
-        if amounts:
+        adv_amt = _extract_advance_amount(text or "")
+        if adv_amt is not None:
+            facts["advance_amount"] = adv_amt
+        elif len(amounts) == 1 and "fee" not in low and "total" not in low and "charge" not in low:
             facts["advance_amount"] = amounts[0]
 
     if amounts and not (facts.get("advance_payment_required") and len(amounts) == 1 and "fee" not in low and "total" not in low and "charge" not in low):
@@ -157,14 +170,43 @@ def extract_deterministic_facts(text: str) -> dict[str, Any]:
         facts["price"] = max(amounts)
 
     # Detect explicit confirmation phrasing
-    if re.search(r"\b(confirmed?|booked|locked in|fixed|see you on|all set for)\b", low):
+    if re.search(r"\b(confirmed?|booked|locked in|fixed|see you on|all set for)\b", low) and not re.search(
+        r"\b(fully booked|completely booked|not booked|already booked)\b", low
+    ):
         facts["caller_confirmed"] = True
 
     # Detect unavailability / rejection of a day
     if re.search(r"\b(fully booked|completely booked|no slots?|not available|unavailable|nahi hai|band hai)\b", low):
         facts["slot_unavailable"] = True
+        if "unavailable_day" not in facts and day_matches:
+            facts["unavailable_day"] = day_matches[0]
 
     return facts
+
+
+def _is_clause_unavailable(low_text: str, day_name: str) -> bool:
+    for clause in re.split(r"[.!?;]", low_text):
+        if day_name.lower() in clause and re.search(
+            r"\b(fully booked|completely booked|no slots?|not available|unavailable|nahi hai|band hai)\b",
+            clause,
+        ):
+            return True
+    return False
+
+
+def _extract_advance_amount(text: str) -> float | None:
+    patterns = (
+        re.compile(r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)\s*(?:as\s+)?(?:advance|deposit|booking fee|token amount|upfront)", re.IGNORECASE),
+        re.compile(r"(?:advance|deposit|booking fee|token amount|upfront)\s*(?:of|is|:)?\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)", re.IGNORECASE),
+    )
+    for pat in patterns:
+        m = pat.search(text)
+        if m:
+            try:
+                return float(m.group(1).replace(",", ""))
+            except ValueError:
+                continue
+    return None
 
 
 def check_budget(
@@ -266,24 +308,25 @@ def check_time_availability(
         for slot in constraints.blocked_slots:
             slot_day = normalize_day(slot)
             slot_hhmm = parse_time_to_24h(slot)
-            if slot_hhmm and slot_hhmm == prop_hhmm:
-                if slot_day is None or prop_day is None or slot_day == prop_day:
-                    label = f"{prop_day} " if prop_day else ""
-                    conflicts.append(
-                        ConflictInfo(
-                            detected=True,
-                            kind="scheduling_conflict",
-                            field="time",
-                            reason=(
-                                f"Scheduling conflict: {label}{format_hhmm_friendly(prop_hhmm)} "
-                                "overlaps with an existing blocked calendar slot."
-                            ),
-                            expected_value="free slot",
-                            proposed_value=f"{label}{prop_hhmm}".strip(),
-                            severity="warning",
-                        )
+            if slot_hhmm and slot_hhmm == prop_hhmm and (
+                slot_day is None or prop_day is None or slot_day == prop_day
+            ):
+                label = f"{prop_day} " if prop_day else ""
+                conflicts.append(
+                    ConflictInfo(
+                        detected=True,
+                        kind="scheduling_conflict",
+                        field="time",
+                        reason=(
+                            f"Scheduling conflict: {label}{format_hhmm_friendly(prop_hhmm)} "
+                            "overlaps with an existing blocked calendar slot."
+                        ),
+                        expected_value="free slot",
+                        proposed_value=f"{label}{prop_hhmm}".strip(),
+                        severity="warning",
                     )
-                    break
+                )
+                break
 
     # Check day constraint (only warn if preferred_day is set and proposed_day is neither preferred nor alternative)
     if prop_day and constraints.preferred_day:
