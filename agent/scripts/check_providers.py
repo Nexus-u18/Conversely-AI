@@ -94,7 +94,6 @@ async def run_smoke_tests() -> dict:
     t0 = time.perf_counter()
     try:
         import aiohttp
-
         from livekit.plugins import sarvam
 
         speaker = resolve_tts_speaker(settings.sarvam_tts_model, settings.sarvam_tts_speaker, "en-IN")
