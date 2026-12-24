@@ -53,11 +53,19 @@ class ConversationMemory:
         goal_text: str = "",
         language: str = "en-IN",
         constraints: UserConstraints | None = None,
+        purpose: str | None = None,
+        tone: str | None = None,
+        opening_message: str | None = None,
+        additional_context: str | None = None,
     ) -> None:
         self.call_id = call_id
         self.goal_text = goal_text.strip()
         self.language = language or "en-IN"
         self.constraints = constraints or UserConstraints()
+        self.purpose = (purpose or "").strip() or None
+        self.tone = (tone or "").strip() or None
+        self.opening_message = (opening_message or "").strip() or None
+        self.additional_context = (additional_context or "").strip() or None
 
         self.turns: list[TurnRecord] = []
         self.turn_counter = 0
@@ -216,7 +224,7 @@ class ConversationMemory:
 
     def compact_state_summary(self) -> dict[str, Any]:
         """Minimal JSON snapshot of structured memory for LLM context."""
-        return {
+        summary: dict[str, Any] = {
             "goal": self.goal_text,
             "constraints": self.constraints.model_dump(exclude_none=True, exclude={"private_notes"}),
             "confirmed": self.confirmed_details,
@@ -228,6 +236,13 @@ class ConversationMemory:
             "rejected_days": [r.get("day") for r in self.rejected_offers if r.get("day")],
             "extras": self.extra_details,
         }
+        if self.purpose:
+            summary["purpose"] = self.purpose
+        if self.tone:
+            summary["tone"] = self.tone
+        if self.additional_context:
+            summary["additional_context"] = self.additional_context
+        return summary
 
     def build_goal_items(self) -> tuple[list[GoalRequirementItem], list[str], str]:
         """Build live goal tracking rows, missing info list, and overall status."""

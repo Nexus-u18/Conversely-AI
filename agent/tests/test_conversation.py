@@ -254,3 +254,61 @@ async def test_groq_gpt_oss_uses_low_reasoning_and_retries_json_validate_failed(
     assert calls[0].get("max_completion_tokens", 0) >= 900
     assert calls[0].get("response_format") == {"type": "json_object"}
     assert "response_format" not in calls[1]
+
+
+async def test_extended_metadata_shapes_prompt_and_opening_draft_never_auto_speaks() -> None:
+    from conversely_agent.communication.schemas import CallDispatchMetadata
+
+    meta = CallDispatchMetadata.model_validate(
+        {
+            "call_id": "c_ext",
+            "assisted_user_identity": "assisted:1",
+            "regular_user_identity": "regular:2",
+            "language": "en-IN",
+            "goal_text": "Reschedule appointment",
+            "purpose": "rescheduling",
+            "tone": "formal",
+            "opening_message": "Good afternoon, I would like to reschedule my visit.",
+            "additional_context": "Patient prefers ground-floor clinic rooms.",
+        }
+    )
+    assert meta.purpose == "rescheduling"
+    assert meta.tone == "formal"
+    assert meta.opening_message is not None
+    assert meta.additional_context is not None
+
+    prompts: list[str] = []
+
+    class _Capture:
+        async def analyze_turn(self, sys_p: str, usr_p: str) -> LLMGenerationResult:
+            prompts.append(usr_p)
+            return LLMGenerationResult(
+                output=TurnAnalysisOutput(
+                    suggested_replies=[ReplyOptionPayload(text="Could we move it to Friday?")]
+                ),
+                provider="groq",
+                model="mock",
+                latency_ms=5,
+            )
+
+    engine = ConversationEngine(
+        call_id=meta.call_id,
+        goal_text=meta.goal_text,
+        language=meta.language,
+        purpose=meta.purpose,
+        tone=meta.tone,
+        opening_message=meta.opening_message,
+        additional_context=meta.additional_context,
+        llm=_Capture(),
+        use_llm=True,
+    )
+    await engine.process_caller_utterance("Hello, how can I help you?")
+    assert "rescheduling" in prompts[0]
+    assert "formal" in prompts[0]
+    assert "ground-floor clinic rooms" in prompts[0]
+
+    # Opening draft is strictly resolved on explicit user approval — never auto-spoken
+    resolved = engine.resolve_approved_reply("quick", "opening_draft")
+    assert resolved is not None
+    assert resolved.text == meta.opening_message
+    assert resolved.intent == "opening"

@@ -74,6 +74,14 @@ class CallDispatchMetadata(BaseModel):
     language: str = Field(default="en-IN")
     goal_text: str = Field(default="")
     constraints: UserConstraints = Field(default_factory=UserConstraints)
+    purpose: str | None = Field(default=None, max_length=120)
+    tone: str | None = Field(default=None, max_length=60)
+    opening_message: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Optional draft shown to the assisted user; NEVER auto-spoken.",
+    )
+    additional_context: str | None = Field(default=None, max_length=1000)
 
 
 # ---------------------------------------------------------------------------

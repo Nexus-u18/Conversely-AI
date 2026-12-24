@@ -33,6 +33,7 @@ COMPACT_SYSTEM_PROMPT = (
     "(en-IN for Indian English, hi-IN/Hinglish if requested). "
     "Each reply is spoken ALOUD by the assisted user TO the caller in FIRST PERSON ('Could I...', 'Is there...', 'I prefer...'). "
     "NEVER talk to the assisted user ('Would you like...'). "
+    "If 'tone', 'purpose', or 'additional_context' is provided in CONTEXT.state, match that tone and context naturally. "
     "Respect user constraints. Do not invent facts. "
     "Do NOT reveal the user's exact maximum budget number unless explicitly asked—prefer saying 'Is there a lower-cost option?'."
 )

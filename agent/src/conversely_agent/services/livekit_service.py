@@ -104,6 +104,10 @@ class ConverselyCallSession:
             goal_text=metadata.goal_text,
             language=metadata.language,
             constraints=metadata.constraints,
+            purpose=metadata.purpose,
+            tone=metadata.tone,
+            opening_message=metadata.opening_message,
+            additional_context=metadata.additional_context,
             llm=self._llm,
             use_llm=True,
         )
@@ -150,14 +154,26 @@ class ConverselyCallSession:
         for participant in self._room.remote_participants.values():
             self._maybe_subscribe_participant(participant)
 
-        # Notify assisted user privately that the agent is ready
+        # Notify assisted user privately that the agent is ready (opening draft NEVER auto-spoken!)
+        ready_quick_replies = get_quick_replies(self._meta.language)
+        if self._meta.opening_message and self._meta.opening_message.strip():
+            from conversely_agent.communication.schemas import SuggestedReply
+
+            ready_quick_replies.insert(
+                0,
+                SuggestedReply(
+                    id="opening_draft",
+                    text=self._meta.opening_message.strip(),
+                    intent="opening",
+                ),
+            )
         await self._emitter.send_private(
             AgentReadyEvent(
                 call_id=self._meta.call_id,
                 language=self._meta.language,
                 goal_text=self._meta.goal_text,
                 llm_primary=self._settings.llm_primary_provider,
-                quick_replies=get_quick_replies(self._meta.language),
+                quick_replies=ready_quick_replies,
             )
         )
         await self._emitter.send_private(self._engine.build_goal_event())

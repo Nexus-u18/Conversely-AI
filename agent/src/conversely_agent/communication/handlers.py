@@ -123,8 +123,11 @@ class RPCHandler:
                 reason="Duplicate request_id ignored to prevent repeat speech.",
             ).model_dump_json()
 
-        # Check staleness for contextual suggestions (fixed quick replies stay valid anytime)
-        is_quick = req.reply_id in quick_reply_lookup(self._engine.memory.language)
+        # Check staleness for contextual suggestions (fixed quick replies & opening_draft stay valid anytime)
+        is_quick = (
+            req.reply_id == "opening_draft"
+            or req.reply_id in quick_reply_lookup(self._engine.memory.language)
+        )
         if not is_quick and self._is_stale_turn(req.turn_id):
             return RpcResponse(
                 ok=False,

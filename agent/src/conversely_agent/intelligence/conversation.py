@@ -100,6 +100,10 @@ class ConversationEngine:
         goal_text: str = "",
         language: str = "en-IN",
         constraints: UserConstraints | None = None,
+        purpose: str | None = None,
+        tone: str | None = None,
+        opening_message: str | None = None,
+        additional_context: str | None = None,
         llm: LLMAnalyzer | None = None,
         toolkit: AgentToolkit | None = None,
         use_llm: bool = True,
@@ -110,6 +114,10 @@ class ConversationEngine:
             goal_text=goal_text,
             language=language,
             constraints=merged_constraints,
+            purpose=purpose,
+            tone=tone,
+            opening_message=opening_message,
+            additional_context=additional_context,
         )
         self._llm = llm
         self._use_llm = use_llm and llm is not None
@@ -144,10 +152,16 @@ class ConversationEngine:
         )
 
     def resolve_approved_reply(self, turn_id: str, reply_id: str) -> SuggestedReply | None:
-        """Resolve exact previously displayed suggestion or fixed quick/safety reply."""
+        """Resolve exact previously displayed suggestion, opening draft, or fixed quick/safety reply."""
         found = self.memory.resolve_suggestion(turn_id, reply_id)
         if found:
             return found
+        if reply_id == "opening_draft" and self.memory.opening_message:
+            return SuggestedReply(
+                id="opening_draft",
+                text=self.memory.opening_message,
+                intent="opening",
+            )
         return quick_reply_lookup(self.memory.language).get(reply_id)
 
     def record_spoken_reply(self, text: str, *, turn_id: str | None = None) -> None:
