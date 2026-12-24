@@ -1,0 +1,7 @@
+# Example LiveKit Cloud agent deployment config.
+# Running `lk agent create` inside agent/ generates your real livekit.toml.
+[project]
+subdomain = "conversely-ai-7eyn6oaw"
+
+[agent]
+id = ""
