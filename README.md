@@ -1,56 +1,212 @@
-# Welcome to your Expo app 👋
+ <p align="center">
+  <img src="assets/conversely-ai-logo.png" alt="Conversely AI Logo" width="650" />
+</p>
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+<h3 align="center">Communication without barriers.</h3>
 
-## Get started
+<p align="center">
+  An AI-powered assistive communication platform making real-time conversations more accessible.
+</p>
 
-1. Install dependencies
+---
 
-   ```bash
-   npm install
-   ```
+## Overview
 
-2. Start the app
+Conversely AI is an AI-powered assistive communication platform designed to make real-time conversations more accessible for people with speech disabilities.
 
-   ```bash
-   npx expo start
-   ```
+# Conversely AI
 
-In the output, you'll find options to open the app in a
+**Communication without barriers.**
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+Conversely AI is an AI-powered assistive communication platform designed to make real-time conversations more accessible for people with speech disabilities.
 
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+It enables users to participate in everyday voice calls with the assistance of an AI voice agent that converts spoken conversations into text, generates contextual response suggestions, and speaks only when the user explicitly approves a response.
 
-## Get a fresh project
+The goal is simple: make communication more natural, accessible, and independent.
 
-When you're ready, run:
+---
 
-```bash
-npm run reset-project
+## Overview
+
+Conversely AI uses real-time audio communication and an AI-powered voice agent to bridge communication gaps between two participants.
+
+During an assisted call:
+
+1. A regular participant speaks naturally.
+2. The AI agent transcribes the conversation in real time.
+3. The assisted participant receives the transcript and contextual response suggestions.
+4. The participant selects a suggested response or types a custom one.
+5. The AI generates speech from the approved response and delivers it into the call.
+
+**Human control comes first.** The AI never independently decides to speak. Every generated response requires explicit user approval.
+
+## Key Features
+
+- **Real-time Voice Communication** — In-app audio calling powered by LiveKit.
+- **Live Transcription** — Converts spoken conversations into readable text.
+- **AI-Powered Suggestions** — Provides contextual responses to help users participate in conversations.
+- **User-Controlled Voice Generation** — Converts selected or custom responses into speech only after approval.
+- **Conversation Tracking** — Displays conversation progress, confirmed details, and unresolved information.
+- **Privacy-Focused Architecture** — Restricts private transcripts, suggestions, and conversation data to the assisted participant.
+- **Bilingual Support** — Designed for English and Hindi communication.
+
+## Technology Stack
+
+| Component | Technology |
+|---|---|
+| Mobile Application | React Native |
+| Framework | Expo |
+| Language | TypeScript |
+| Real-time Communication | LiveKit |
+| Backend API | Python, FastAPI |
+| AI Voice Agent | LiveKit Agents |
+| Speech-to-Text | Sarvam AI |
+| Text-to-Speech | Sarvam AI |
+| Primary LLM | Groq |
+| Backup LLM | Google Gemini |
+| Database | SQLite |
+
+## Architecture
+
+Conversely AI is organized into three major components:
+
+**1. Mobile Application**
+
+Handles authentication, user interactions, call management, audio communication, live transcripts, and response selection.
+
+**2. Backend**
+
+Built with FastAPI, responsible for application APIs, call coordination, LiveKit room management, participant identity, and secure agent dispatch.
+
+**3. AI Voice Agent**
+
+A dedicated Python service responsible for speech recognition, contextual response generation, safety checks, and speech synthesis.
+
+The communication between these components is handled through LiveKit, backend APIs, and structured real-time events.
+
+## Project Structure
+
+```text
+Conversely-AI/
+│
+├── agent/
+│   ├── src/
+│   │   └── conversely_agent/
+│   │       ├── communication/
+│   │       ├── intelligence/
+│   │       ├── services/
+│   │       └── main.py
+│   ├── tests/
+│   ├── scripts/
+│   ├── .env.example
+│   ├── Dockerfile
+│   └── pyproject.toml
+│
+├── backend/
+│
+├── src/
+│   └── app/
+│
+├── assets/
+├── docs/
+├── scripts/
+│
+├── app.json
+├── eas.json
+├── package.json
+└── README.md
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+## Getting Started
 
-### Other setup steps
+### Prerequisites
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+- Node.js and npm
+- Python 3.12
+- Expo development environment
+- LiveKit account and API credentials
+- Required AI provider API credentials
 
-## Learn more
+### 1. Clone the Repository
 
-To learn more about developing your project with Expo, look at the following resources:
+```bash
+git clone https://github.com/Nexus-u18/Conversely-AI.git
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+cd Conversely-AI
+```
 
-## Join the community
+### 2. Install Mobile Dependencies
 
-Join our community of developers creating universal apps.
+```bash
+npm install
+```
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Start the Expo development server:
+
+```bash
+npx expo start
+```
+
+### 3. Configure the Backend
+
+Navigate to the backend directory and configure the environment variables using the provided `.env.example` file.
+
+Add the required application and LiveKit credentials before running the backend.
+
+### 4. Configure the AI Agent
+
+Navigate to the agent directory:
+
+```bash
+cd agent
+```
+
+Install dependencies:
+
+```bash
+uv sync --python 3.12
+```
+
+Create your environment file:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Configure the required credentials for LiveKit, Sarvam AI, Groq, and Gemini.
+
+Run the agent locally:
+
+```bash
+uv run python -m conversely_agent.main dev
+```
+
+**Important:** Never commit `.env` files, API keys, access tokens, or other sensitive credentials.
+
+## Security & Privacy
+
+Conversely AI follows a human-controlled communication model.
+
+- AI-generated speech requires explicit user approval.
+- Private transcripts and suggestions are delivered exclusively to the assisted participant.
+- Participant identities are verified through server-issued LiveKit tokens.
+- Agent RPC requests are authorized and protected against duplicate requests.
+- Sensitive information such as OTPs, PINs, and payment credentials is handled through safety checks.
+
+## Development
+
+Contributions, suggestions, and improvements are welcome.
+
+For development guidelines and the communication architecture, refer to the documentation in the `docs/` and `agent/` directories.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+
+---
+
+<p align="center">
+  **Conversely AI**
+  <br />
+  Communication without barriers.
+</p>
