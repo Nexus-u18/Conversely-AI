@@ -1,5 +1,5 @@
  <p align="center">
-  <img src="assets/conversely-ai-logo.png" alt="Conversely AI Logo" width="650" />
+  <img src="assets/conversely-ai.png" alt="Conversely AI Logo" width="650" />
 </p>
 
 <h3 align="center">Communication without barriers.</h3>
