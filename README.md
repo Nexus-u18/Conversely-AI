@@ -1,5 +1,7 @@
  <p align="center">
-  <img src="assets/conversely-ai.png" alt="Conversely AI Logo" width="650" />
+<img src="./assets/images/conversely-ai.png"
+     alt="Conversely AI Logo"
+     width="650" />
 </p>
 
 <p align="center">
