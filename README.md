@@ -2,9 +2,9 @@
   <img src="assets/conversely-ai.png" alt="Conversely AI Logo" width="650" />
 </p>
 
-<h3 align="center">Communication without barriers.</h3>
-
 <p align="center">
+  <strong>Communication without barriers.</strong>
+  <br />
   An AI-powered assistive communication platform making real-time conversations more accessible.
 </p>
 
@@ -14,21 +14,11 @@
 
 Conversely AI is an AI-powered assistive communication platform designed to make real-time conversations more accessible for people with speech disabilities.
 
-# Conversely AI
-
-**Communication without barriers.**
-
-Conversely AI is an AI-powered assistive communication platform designed to make real-time conversations more accessible for people with speech disabilities.
-
 It enables users to participate in everyday voice calls with the assistance of an AI voice agent that converts spoken conversations into text, generates contextual response suggestions, and speaks only when the user explicitly approves a response.
 
-The goal is simple: make communication more natural, accessible, and independent.
+Our goal is to make communication more natural, accessible, and independent.
 
----
-
-## Overview
-
-Conversely AI uses real-time audio communication and an AI-powered voice agent to bridge communication gaps between two participants.
+## How It Works
 
 During an assisted call:
 
@@ -66,9 +56,9 @@ During an assisted call:
 | Backup LLM | Google Gemini |
 | Database | SQLite |
 
-## Architecture
+## System Architecture
 
-Conversely AI is organized into three major components:
+Conversely AI consists of three major components:
 
 **1. Mobile Application**
 
@@ -82,7 +72,7 @@ Built with FastAPI, responsible for application APIs, call coordination, LiveKit
 
 A dedicated Python service responsible for speech recognition, contextual response generation, safety checks, and speech synthesis.
 
-The communication between these components is handled through LiveKit, backend APIs, and structured real-time events.
+These components communicate through LiveKit, backend APIs, and structured real-time events.
 
 ## Project Structure
 
@@ -92,10 +82,6 @@ Conversely-AI/
 ├── agent/
 │   ├── src/
 │   │   └── conversely_agent/
-│   │       ├── communication/
-│   │       ├── intelligence/
-│   │       ├── services/
-│   │       └── main.py
 │   ├── tests/
 │   ├── scripts/
 │   ├── .env.example
@@ -103,7 +89,6 @@ Conversely-AI/
 │   └── pyproject.toml
 │
 ├── backend/
-│
 ├── src/
 │   └── app/
 │
@@ -149,9 +134,9 @@ npx expo start
 
 ### 3. Configure the Backend
 
-Navigate to the backend directory and configure the environment variables using the provided `.env.example` file.
+Navigate to the backend directory and configure the required environment variables.
 
-Add the required application and LiveKit credentials before running the backend.
+Add the application and LiveKit credentials before running the backend.
 
 ### 4. Configure the AI Agent
 
@@ -193,11 +178,11 @@ Conversely AI follows a human-controlled communication model.
 - Agent RPC requests are authorized and protected against duplicate requests.
 - Sensitive information such as OTPs, PINs, and payment credentials is handled through safety checks.
 
-## Development
+## Contributing
 
 Contributions, suggestions, and improvements are welcome.
 
-For development guidelines and the communication architecture, refer to the documentation in the `docs/` and `agent/` directories.
+For development guidelines and communication architecture, refer to the documentation in the `docs/` and `agent/` directories.
 
 ## License
 
@@ -206,7 +191,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
 ---
 
 <p align="center">
-  **Conversely AI**
+  <strong>Conversely AI</strong>
   <br />
   Communication without barriers.
 </p>
